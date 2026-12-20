@@ -26,21 +26,28 @@ try {
   if (p.gameSort === 'alpha') L.gameSort = 'alpha';
   if (Array.isArray(p.folders)) L.folders = p.folders.filter(x => typeof x === 'string');
   if (typeof p.months === 'boolean') L.months = p.months;
+  L.sound = p.sound === true;
   if (p.side) L.side = { w: Math.min(460, Math.max(220, +p.side.w || 300)), collapsed: !!p.side.collapsed };
   if (p.seen && typeof p.seen === 'object') L.seen = p.seen;
 } catch (e) { /* ignore */ }
 const saveLibPrefs = () => {
-  try { localStorage.setItem('library', JSON.stringify({ game: L.game, folders: L.folders, kind: L.kind, sort: L.sort, gameSort: L.gameSort, months: L.months, side: L.side, seen: L.seen, oldExportsSeen: L.oldExportsSeen })); } catch (e) { /* ignore */ }
+  try { localStorage.setItem('library', JSON.stringify({ game: L.game, folders: L.folders, kind: L.kind, sort: L.sort, gameSort: L.gameSort, months: L.months, side: L.side, seen: L.seen, oldExportsSeen: L.oldExportsSeen, sound: L.sound })); } catch (e) { /* ignore */ }
 };
 
 // The filters above the cards (Nov 4, his call): Clips are the short saved moments (Discord clips,
-// NVIDIA Instant Replay, Encore Echoes), Recordings the full ones, Edited anything Backstage made or
+// NVIDIA Instant Replay, Encore replays), Recordings the full ones, Edited anything Backstage made or
 // changed: exports, replaced originals, clips with a saved trim or edit.
-const KINDS = [['all', 'All'], ['clip', 'Clips'], ['recording', 'Recordings'], ['edited', 'Edited']];
+const KINDS = [['all', 'All'], ['clip', 'Clips'], ['recording', 'Recordings'], ['edited', 'Edited'], ['fav', 'Favorites']];
 if (!KINDS.some(([k]) => k === L.kind)) L.kind = 'all'; // saved from before 1.49.0, when they went by app
 const isEdited = c => !!(c.edited || c.edit);
-const kindHas = (c, k) => k === 'all' || (k === 'edited' ? isEdited(c) : c.type === k);
-const KIND_BADGE = { discord: 'Clip', replay: 'Instant Replay', echo: 'Echo', recording: 'Recording', export: 'Export' };
+const kindHas = (c, k) => k === 'all' || (k === 'edited' ? isEdited(c) : k === 'fav' ? !!c.fav : c.type === k);
+// Discord's upload limit (Settings > Discord uploads, Oct 22, 2026 sizes): the size warnings and the
+// "Copy under" / "Export under" target follow it
+const DISCORD_TIERS = [[20, 'Free', 'Discord needs Nitro to send it'], [50, 'Nitro Basic', 'too big for Nitro Basic'], [1024, 'Nitro', 'too big for Discord even with Nitro']];
+const discordTier = () => DISCORD_TIERS.find(t => t[0] === L.discordLimit) || DISCORD_TIERS[0];
+const discordBytes = () => discordTier()[0] * 1048576;
+const discordSize = () => (discordTier()[0] >= 1024 ? discordTier()[0] / 1024 + ' GB' : discordTier()[0] + ' MB');
+const KIND_BADGE = { discord: 'Clip', replay: 'Instant Replay', echo: 'Replay', recording: 'Recording', export: 'Export' };
 const SRC_LOOK = {
   nvidia: { label: 'NVIDIA', icon: 'gamepad', color: '#1e1e1e', img: 'img/nvidia.png' },
   discord: { label: 'Discord', icon: 'chat', color: '#1e1e1e', img: 'img/discord.png' },
@@ -59,9 +66,14 @@ const isToday = ms => { const a = new Date(ms), b = new Date(); return a.getDate
 const fmtLen = s => { s = Math.round(s); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`; };
 const hue = s => { let x = 0; for (const c of s) x = (x * 31 + c.charCodeAt(0)) | 0; return Math.abs(x) % 360; };
 const folderName = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
-const srcLabel = f => SRC_LOOK[f.kind].label || folderName(f.path);
-// a clip's title: the name you gave it, else when it was made
-const clipTitle = c => c.title || `Clip from ${fmtWhen(c.date)}`;
+const srcLabel = f => (f.kind === 'trimmed' && L.exportTo && samePathR(f.path, L.exportTo) ? 'Exports' : SRC_LOOK[f.kind].label || folderName(f.path));
+// A clip's title: the name you gave it, else its file name. Discord's file names end in a long random ID and
+// have no date, so until they're renamed those show the game and when the clip was made.
+const RANDOM_ID = /_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{17,20})(?=\.\w+$|_trim)/i;
+const fileBase = c => (c.name || '').replace(/\.\w+$/, '');
+const clipTitle = c => c.title || (!c.name || RANDOM_ID.test(c.name) ? `${c.gameName || 'Clip'}, ${fmtWhen(c.date)}` : fileBase(c));
+// what the rename box starts with
+const nameToEdit = c => c.title || (RANDOM_ID.test(c.name || '') ? '' : fileBase(c));
 
 // ---------- title bar ----------
 // the view's name in the middle of the title bar (like Discord's server name) closes the editor
@@ -69,7 +81,13 @@ $('libtab').onclick = () => showLibrary();
 $('navback').onclick = () => navInput(-1, true);
 $('navfwd').onclick = () => navInput(1, true);
 let appVersion = '';
-T.settingsGet().then(r => { if (r.ok) { appVersion = r.version; L.deleteMode = r.deleteMode; L.editSave = r.editSave; L.renameFiles = r.renameFiles; } });
+// settings the page itself acts on
+const skipSecs = () => L.skip || 10;
+function useSettings(r) {
+  L.hoverPlay = r.hoverPlay; $('libgrid').classList.toggle('nohover', r.hoverPlay === false); L.exportTo = r.exportTo;
+  if (L.skip !== r.skip) { L.skip = r.skip; if (window.qtSkipChanged) window.qtSkipChanged(); }
+}
+T.settingsGet().then(r => { if (r.ok) { appVersion = r.version; L.deleteMode = r.deleteMode; L.editSave = r.editSave; L.renameFiles = r.renameFiles; L.dry = r.dry; L.discordLimit = r.discordLimit; useSettings(r); } });
 // the test copy says so, in the title bar and the window title
 window.APP_TITLE = T.isTest ? `${T.appName} (Test build)` : T.appName;
 if (T.isTest) $('testbadge').hidden = false;
@@ -88,9 +106,9 @@ function showUpdate(u) {
   const ask = upd.state === 'available', dl = upd.state === 'downloading' && upd.mode !== 'auto', ready = upd.state === 'ready';
   b.hidden = !(ask || dl || ready);
   b.classList.toggle('quiet', ask && !!upd.later);
-  if (ask) { t.textContent = upd.later ? '' : 'Update available'; b.dataset.tip = upd.later ? `Update ${upd.version} available` : `See what's new in ${upd.version}`; }
+  if (ask) { t.textContent = upd.later ? '' : 'Update available'; b.dataset.tip = upd.later ? `Update ${upd.version} available` : `What's new in ${upd.version}`; }
   else if (dl) { t.textContent = `Downloading ${upd.progress || 0}%`; b.dataset.tip = `Downloading ${upd.version}`; }
-  else if (ready) { t.textContent = 'Restart to update'; b.dataset.tip = `Restart into ${upd.version}`; }
+  else if (ready) { t.textContent = 'Restart to update'; b.dataset.tip = `Update to ${upd.version}`; }
 }
 T.onUpdate(u => {
   const was = upd.state;
@@ -325,7 +343,7 @@ function aboutBox() {
 function shortcutsBox() {
   const rows = [['Ctrl+O', 'Open a video'], ['Ctrl+B', 'Show / hide Your Library'], ['Ctrl+= / - / 0', 'Zoom in / out / actual size'], ['F11', 'Full screen'], ['Ctrl+V', 'Open a video copied in File Explorer'], ['Ctrl+F', 'Search'], ['Ctrl+A', 'Select all clips'], ['Delete', 'Delete the selected clips'],
     ['F2', 'Rename'], ['Alt+Left / Right', 'Back / forward'], ['Ctrl+,', 'Settings'], ['', ''], ['Space', 'Play / pause (editor)'], ['I  O', 'Set start / end at the playhead'],
-    [',  .', 'One frame back / forward'], ['J  L', 'Back / forward 10 seconds'], ['Home  End', 'Start / end of the trim'], ['Ctrl+C', 'Copy the trimmed clip'], ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
+    [',  .', 'One frame back / forward'], ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Start / end of the trim'], ['Ctrl+C', 'Copy the trimmed clip'], ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
   hideMenu();
   const ov = h('div', 'modal-ov'), box = h('div', 'modal wide');
   const x = h('button', 'modal-x'); x.append(icoSpan('x'));
@@ -340,7 +358,7 @@ function shortcutsBox() {
   x.onclick = done;
   ov.addEventListener('pointerdown', e => { if (e.target === ov && e.button === 0) done(); });
 }
-// the menu at the top left (like Discord's): opening videos, folders, settings
+// the menu at the top left: Settings first, one click away (as in Encore, his call Dec 20), then the rest
 $('appmenu').onclick = e => {
   e.stopPropagation();
   const m = $('ctxmenu');
@@ -349,11 +367,11 @@ $('appmenu').onclick = e => {
   const ed = window.qtIsOpen && window.qtIsOpen(), q = window.qtApi;
   const sel = L.sel.size ? selected() : [];
   openMenu(r.left, r.bottom + 6, [
+    { text: 'Settings', hint: 'Ctrl+Comma', run: () => openSettings() },
+    '-',
     { text: 'File', sub: [
       { text: 'Open Video...', hint: 'Ctrl+O', run: () => pickFile() },
       { text: 'Add Clips Folder...', run: async () => folderAdded(await T.libAddFolder()) },
-      '-',
-      { text: 'Settings', hint: 'Ctrl+Comma', run: () => openSettings() },
       '-',
       { text: 'Close Clip', hint: 'Ctrl+W', run: () => window.closeActiveTab(), disabled: !ed },
       { text: 'Exit', hint: 'Alt+F4', run: () => window.close() },
@@ -384,8 +402,8 @@ $('appmenu').onclick = e => {
       { text: 'Previous Clip', run: () => q.step(-1), disabled: !ed || !q.hasPrev() },
       { text: 'Next Clip', run: () => q.step(1), disabled: !ed || !q.hasNext() },
       '-',
-      { text: 'Back 10 Seconds', hint: 'J', run: () => q.seek(-10), disabled: !ed },
-      { text: 'Forward 10 Seconds', hint: 'L', run: () => q.seek(10), disabled: !ed },
+      { text: `Back ${skipSecs()} Seconds`, hint: 'J', run: () => q.seek(-skipSecs()), disabled: !ed },
+      { text: `Forward ${skipSecs()} Seconds`, hint: 'L', run: () => q.seek(skipSecs()), disabled: !ed },
       '-',
       { text: 'Loop Trim', check: q ? q.isLoop() : true, run: () => q.loop(), disabled: !ed },
     ] },
@@ -417,7 +435,7 @@ async function showLibrary() {
 }
 
 // ---------- back / forward ----------
-const H = { list: [], i: -1, applying: false, timer: 0 };
+const H = { list: [], i: -1, applying: false, timer: 0, outside: new Map() }; // outside: open clips that aren't in the library, by path
 function navState() {
   const p = window.qtActivePath && window.qtActivePath();
   if (p) return { clip: p };
@@ -429,6 +447,7 @@ function navCommit() {
   clearTimeout(H.timer);
   H.timer = setTimeout(() => {
     const s = navState(), cur = H.list[H.i];
+    if (s.clip && !libClip(s.clip)) H.outside.set(s.clip.toLowerCase(), window.qtActiveClip());
     if (cur && JSON.stringify(cur) === JSON.stringify(s)) return;
     H.list.splice(H.i + 1);
     H.list.push(s);
@@ -437,36 +456,49 @@ function navCommit() {
     showNavButtons();
   }, 0);
 }
-function showNavButtons() {
-  $('navback').disabled = H.i <= 0;
-  $('navfwd').disabled = H.i >= H.list.length - 1;
-}
-async function navGo(d) {
-  if (window.qtCanLeave && !(await window.qtCanLeave())) return;
-  clearTimeout(H.timer);
+const libClip = p => L.data && L.data.clips.find(c => samePathR(c.path, p));
+const navClip = p => libClip(p) || H.outside.get(p.toLowerCase());
+// the step Back (-1) or Forward (1) goes to, -1 for none. Back leaves a closed clip closed; Forward opens
+// the clip you went back from again (going back closes it), unless its file is gone.
+function navNext(d) {
+  const cur = JSON.stringify(H.list[H.i]);
   for (let j = H.i + d; j >= 0 && j < H.list.length; j += d) {
     const s = H.list[j];
-    if (s.clip && !(window.qtHasTab && window.qtHasTab(s.clip))) continue; // that tab was closed
-    if (JSON.stringify(s) === JSON.stringify(navState())) { H.i = j; continue; }
-    H.i = j;
-    H.applying = true;
-    try {
-      if (s.clip) window.qtActivatePath(s.clip);
-      else {
-        // a game that has no clips in the ticked folders any more falls back to All clips
-        const game = s.game === 'all' || !L.data || L.data.clips.some(c => c.game === s.game && inFolders(c)) ? s.game : 'all';
-        const changed = L.game !== game;
-        L.game = game;
-        showLibrary();
-        if (changed && L.data) { saveLibPrefs(); renderSide(); renderGrid(true); }
-      }
-    } finally { H.applying = false; }
-    showNavButtons();
-    return;
+    if (s.clip && !(d > 0 ? navClip(s.clip) : window.qtHasTab && window.qtHasTab(s.clip))) continue;
+    if (JSON.stringify(s) !== cur) return j;
   }
+  return -1;
+}
+function showNavButtons() {
+  $('navback').disabled = navNext(-1) < 0;
+  $('navfwd').disabled = navNext(1) < 0;
+}
+async function navGo(d) {
+  if (navNext(d) < 0) return;
+  if (window.qtCanLeave && !(await window.qtCanLeave())) return;
+  clearTimeout(H.timer);
+  const j = navNext(d), s = H.list[j];
+  if (j < 0) return;
+  // the steps passed over go, so Forward undoes exactly this step back
+  if (d < 0) H.list.splice(j + 1, H.i - j - 1);
+  H.i = j;
+  H.applying = true;
+  try {
+    if (s.clip) { if (!window.qtActivatePath(s.clip)) window.openQuickTrim(navClip(s.clip)); }
+    else {
+      // a game that has no clips in the ticked folders any more falls back to All clips
+      const game = s.game === 'all' || !L.data || L.data.clips.some(c => c.game === s.game && inFolders(c)) ? s.game : 'all';
+      const changed = L.game !== game;
+      L.game = s.game = game;
+      showLibrary();
+      if (changed && L.data) { saveLibPrefs(); renderSide(); renderGrid(true); }
+    }
+  } finally { H.applying = false; }
+  showNavButtons();
 }
 let lastNav = 0;
 function navInput(d, key) {
+  if (document.querySelector('.modal-ov')) return; // a question is open (unsaved changes, deleting): answer that first
   const now = Date.now();
   if (!key && now - lastNav < 300) return; // the mouse button arrives both as a click and as an app command
   if (!key) lastNav = now;
@@ -492,6 +524,7 @@ async function loadLibrary() {
       const first = !L.data;
       L.sig = sig; L.data = r;
       renderLibrary(!first);
+      if (first) setTimeout(namesQuestion, 1500);
     }
   } else libEmpty(r.error);
   if (L.again) { L.again = false; loadLibrary(); }
@@ -674,7 +707,6 @@ function renderFolders() {
   const add = h('button', 'frow fadd');
   const plus = h('span', 'fplus'); plus.append(icoSpan('plus'));
   add.append(h('span', 'fspace'), plus, h('span', 'fname', 'Add folder'));
-  add.title = 'Add a folder with clips';
   add.onclick = async () => folderAdded(await T.libAddFolder());
   box.append(add);
   const all = live.length && chosen.length === live.length;
@@ -689,6 +721,8 @@ $('folderbtn').onclick = () => {
 };
 
 // ---------- tooltips (Spotify-style: a small dark label above the thing you hover) ----------
+// A tooltip is a few words: the control's name, a little context where it helps, and its key if it has one
+// ("Razor: cut a block (C)"). Never a sentence of instructions, and none where the control already says it.
 const tip = { el: null, timer: 0 };
 function showTip(el, text, pos) {
   const t = $('tip');
@@ -946,6 +980,7 @@ let pickerShutAt = 0;
 function closeGamePicker() {
   const p = $('gpicker');
   if (!p) return;
+  popOut(p);
   p.remove();
   document.querySelectorAll('.gpick.open').forEach(b => b.classList.remove('open'));
 }
@@ -1007,6 +1042,7 @@ function openGamePicker(anchor) {
   anchor.classList.add('open');
   fill();
   input.focus();
+  popIn(p);
 }
 window.openGamePicker = openGamePicker;
 // a click outside the picker closes it, and only that (like the menus); its sort menu counts as inside
@@ -1138,7 +1174,7 @@ function renderGrid(resetScroll, update) {
 // V_KEEP) with their pictures, so scrolling back is instant. Cards only wave in when a view opens
 // (V.fresh): while scrolling they're simply there, no fade.
 const V = { rows: [], list: [], height: 0, cols: 1, cw: 310, ch: 232, els: new Map(), heads: new Map(), fresh: false, t0: 0, waved: 0, raf: 0 };
-const V_GAP = 18, V_MIN = 310, V_OVER = 900, V_KEEP = 360;
+const V_GAP = 18, V_MIN = 310, V_BAR = 66, V_OVER = 900, V_KEEP = 360;
 let vHeadH = 0;
 function layoutGrid() {
   const box = $('libgrid');
@@ -1146,7 +1182,7 @@ function layoutGrid() {
   const W = box.clientWidth || 1000;
   if (!vHeadH) { const m = h('h4', 'month', 'May 2026'); m.style.visibility = 'hidden'; box.append(m); const cs = getComputedStyle(m); vHeadH = m.offsetHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom); m.remove(); }
   V.w = W; V.cols = Math.max(1, Math.floor((W + V_GAP) / (V_MIN + V_GAP)));
-  V.cw = (W - V_GAP * (V.cols - 1)) / V.cols; V.ch = V.cw * 3 / 4;
+  V.cw = (W - V_GAP * (V.cols - 1)) / V.cols; V.ch = Math.round(V.cw * 9 / 16) + V_BAR; // the whole video (16:9), and the glass under it
   const byDate = (L.sort === 'new' || L.sort === 'old') && L.months;
   V.list = L.list; V.rows = [];
   let y = 0, i = 0;
@@ -1194,7 +1230,7 @@ function paintGrid() {
         if (wave) el._waveAt = V.t0 + (V.waved++) * 45; // 45 ms apart
         V.els.set(c.path, el);
       } else if (el._clip !== c || !el.parentNode) { refreshCard(el, c); el.classList.toggle('sel', L.sel.has(c.path)); } // (badges and names may have changed while it was away)
-      el.style.left = col * (V.cw + V_GAP) + 'px'; el.style.top = r.y + 'px'; el.style.width = V.cw + 'px';
+      el.style.left = col * (V.cw + V_GAP) + 'px'; el.style.top = r.y + 'px'; el.style.width = V.cw + 'px'; el.style.height = V.ch + 'px';
       if (el.parentNode !== box) box.append(el);
       if (!el._thumbing) loadThumb(el);
     }
@@ -1214,7 +1250,7 @@ $('libscroll').addEventListener('scroll', hideMenu, { passive: true });
 // a round arrow that slides down over the top of a scrolled list and takes it back up
 function backToTop(sc) {
   const b = h('button', 'totop');
-  b.title = 'Back to the top';
+  b.title = 'Back to top';
   b.append(icoSpan('up'));
   b.onclick = () => sc.scrollTo({ top: 0, behavior: 'smooth' });
   sc.parentElement.append(b);
@@ -1289,10 +1325,7 @@ $('libscroll').addEventListener('scroll', () => {
   scrollIdle = setTimeout(() => {
     g.classList.remove('scrolling');
     silenceOnScreen();
-    // the card that ended up under the mouse gets its preview, same as hovering it
-    const el = document.elementFromPoint(mouseAt.x, mouseAt.y);
-    const cardEl = el && el.closest && el.closest('#libgrid .clip');
-    if (cardEl && cardEl !== preview.el) schedulePreview(cardEl, cardEl._clip);
+    previewUnderMouse(); // the card that ended up under the mouse
   }, 160);
 }, { passive: true });
 // a click while the cards are still ignoring the mouse (right after scrolling) still opens the card
@@ -1320,7 +1353,7 @@ function card(c, wave) {
   el._clip = c;
   el.tabIndex = 0;
   el.draggable = true;
-  el.append(h('div', 'ph'), h('div', 'shade2'));
+  el.append(h('div', 'cback'), h('div', 'ph'), h('div', 'shade2'));
   const chk = h('button', 'cchk');
   chk.title = 'Select (Ctrl+click)';
   chk.append(icoSpan('check'));
@@ -1328,6 +1361,11 @@ function card(c, wave) {
   el.append(chk);
   const b = h('span', 'ckind');
   el.append(b);
+  // Favorites: the star, top right (always showing on a starred clip, on hover otherwise)
+  const fav = h('button', 'cbtn cfav');
+  fav.append(icoSpan('star'));
+  fav.onclick = e => { e.stopPropagation(); setFav([el._clip], !el._clip.fav); };
+  el.append(fav);
   const acts = h('div', 'cact');
   const more = h('button', 'cbtn'); more.title = 'More'; more.append(icoSpan('more'));
   more.onclick = e => { e.stopPropagation(); const r = more.getBoundingClientRect(); showMenu(r.right - 8, r.bottom + 4, el._clip, el); };
@@ -1335,21 +1373,28 @@ function card(c, wave) {
   del.onclick = e => { e.stopPropagation(); trashClips(L.sel.has(el._clip.path) ? selected() : [el._clip]); };
   acts.append(more, del);
   el.append(acts);
-  // bottom: title, then a line that fades away on hover while the seek bar and buttons slide up
+  // sound of the hover previews, for every card (bottom right of the video; the seek bar's picture takes its place)
+  const snd = h('button', 'cbtn csnd');
+  snd.append(icoSpan('speaker'));
+  snd.onclick = e => { e.stopPropagation(); setSound(!L.sound); };
+  el.append(snd);
+  showSound(snd);
+  // bottom: the title with Trim and Copy beside it on hover, the details, and the seek bar on the video's edge
   const bottom = h('div', 'cbottom');
   bottom.append(h('div', 'ctitle'));
   const subrow = h('div', 'csubrow');
   subrow.append(h('span', 'csub'), h('span', 'cdur'));
   bottom.append(subrow, h('div', 'cfile')); // the actual file name, on every card
   const hb = h('div', 'hbar');
-  const trk = h('div', 'trk'); trk.append(h('div', 'fill'));
-  trk.addEventListener('pointerdown', e => { e.stopPropagation(); seekPreview(el, el._clip, e); });
+  const trk = h('div', 'trk'); trk.append(h('div', 'hov'), h('div', 'fill'));
+  trk.addEventListener('pointerdown', e => { e.stopPropagation(); if (e.button === 0) seekPreview(el, el._clip, e); });
+  trk.addEventListener('pointermove', e => barPicture(el, el._clip, e.clientX));
   trk.onclick = e => e.stopPropagation();
   const btns = h('div', 'cbtns');
-  const edit = h('button', 'hbtn'); edit.append(icoSpan('scissors'), h('span', '', 'Trim'));
+  const edit = h('button', 'hbtn'); edit.append(icoSpan('scissors')); edit.title = 'Trim';
   edit.onclick = e => { e.stopPropagation(); openClip(el._clip, el); };
-  const copy = h('button', 'hbtn primary'); copy.append(icoSpan('copy'), h('span', '', 'Copy Video'));
-  copy.title = 'Copy the clip, then paste it into Discord with Ctrl+V';
+  const copy = h('button', 'hbtn primary'); copy.append(icoSpan('copy'));
+  copy.title = 'Copy Video';
   copy.onclick = e => { e.stopPropagation(); copyClips([el._clip]); };
   btns.append(edit, copy);
   hb.append(trk, btns);
@@ -1365,9 +1410,9 @@ function card(c, wave) {
   el.addEventListener('keydown', e => { if (e.key === 'Enter') openClip(el._clip, el); });
   el.addEventListener('contextmenu', e => { e.preventDefault(); showMenu(e.clientX, e.clientY, el._clip, el); });
   el.addEventListener('mouseenter', () => { schedulePreview(el, el._clip); readyDrag(el._clip, 250); silenceFirst(el._clip); });
-  el.addEventListener('mouseleave', () => { if (preview.el === el && !preview.dragging) stopPreview(); clearTimeout(preview.timer); clearTimeout(dragTimer); });
+  el.addEventListener('mouseleave', () => { if (preview.menu !== el) { if (preview.el === el && !preview.dragging) stopPreview(); else if (bar.el === el && !preview.dragging) dropBar(); clearTimeout(preview.timer); } clearTimeout(dragTimer); });
   el.addEventListener('pointerdown', e => { if (e.button === 0) readyDrag(el._clip, 0); });
-  el.addEventListener('dragstart', e => dragOut(e, el._clip));
+  el.addEventListener('dragstart', e => (onBar ? e.preventDefault() : dragOut(e, el._clip))); // (dragging the seek bar isn't dragging the file)
   thumbObs.observe(el);
   return el;
 }
@@ -1381,6 +1426,7 @@ function refreshCard(el, c) {
   const sub = [L.game === 'all' ? c.gameName : '', c.sub, sz].filter(Boolean).join('  ·  ');
   el.querySelector('.csub').textContent = sub;
   el.querySelector('.cfile').textContent = c.name;
+  el.classList.toggle('filetitle', !c.title && !RANDOM_ID.test(c.name)); // the title says it already
   setLength(el.querySelector('.cdur'), c);
   const b = el.querySelector('.ckind');
   b.replaceChildren();
@@ -1389,6 +1435,22 @@ function refreshCard(el, c) {
   if (KIND_BADGE[c.kind] || c.origin) b.append(h('span', 'cklabel', KIND_BADGE[c.kind] || SRC_LOOK[c.origin].label));
   b.hidden = !b.childNodes.length;
   b.classList.toggle('hasnew', isNew(c));
+  el.classList.toggle('fav', !!c.fav);
+  const fav = el.querySelector('.cfav');
+  if (fav) { setIco(fav.firstChild, c.fav ? 'starOn' : 'star'); fav.title = c.fav ? 'Remove from Favorites' : 'Add to Favorites'; }
+}
+// star or unstar clips: saved in the app (favorites.json, follows renames), the filter and lists follow
+async function setFav(list, on) {
+  if (!list.length) return;
+  const r = await T.clipFav(list.map(c => c.path), on);
+  if (!r.ok) return libToast(r.error, 'err');
+  const done = new Set(r.paths.map(p => p.toLowerCase()));
+  for (const c of (L.data && L.data.clips) || []) if (done.has(c.path.toLowerCase())) c.fav = on;
+  for (const c of list) if (done.has(c.path.toLowerCase())) c.fav = on; // a clip opened from outside the library
+  if (!L.data) return;
+  renderSide();
+  renderGrid(false, true);
+  if (window.qtListChanged) window.qtListChanged(true);
 }
 const cardsFor = path => [...document.querySelectorAll('#libgrid .clip')].filter(el => samePathR(el._clip.path, path));
 
@@ -1488,7 +1550,7 @@ function setLength(d, c) {
   if (!d) return;
   const t = trimOf(c);
   d.replaceChildren();
-  if (t) { d.append(icoSpan('scissors'), document.createTextNode(fmtLen(t.len))); d.title = `Trimmed from ${fmtLen(c.duration)}` + (t.s !== 1 ? `, at ${t.s}× speed` : '') + (t.parts ? `, with ${t.parts} speed part${t.parts > 1 ? 's' : ''}` : ''); }
+  if (t) { d.append(icoSpan('scissors'), document.createTextNode(fmtLen(t.len))); d.title = `Trimmed from ${fmtLen(c.duration)}`; }
   else { d.textContent = c.duration ? fmtLen(c.duration) : ''; d.removeAttribute('title'); }
 }
 // the editor changed a clip (trim, name): update its cards and the library's copy of it
@@ -1534,9 +1596,10 @@ async function copyClips(list) {
   const r = await T.copyClips(list.map(c => c.path));
   clearTimeout(slow);
   if (!r.ok) return libToast(r.error, 'err');
-  const big = r.files.filter(f => f.size > 20 * 1048576).length;
+  const big = r.files.filter(f => f.size > discordBytes()).length;
   const what = list.length === 1 ? 'Copied' : `Copied ${list.length} clips`;
-  libToast(big ? `${what}. ${big === 1 && list.length === 1 ? `It's ${fmtSize(r.files[0].size)}, so` : `${big} of them are over 20 MB, so`} Discord needs Nitro to send ${big === 1 ? 'it' : 'them'}.` : `${what}. Paste into Discord with Ctrl+V.`);
+  const one = big === 1 && list.length === 1;
+  libToast(big ? `${what}. ${one ? `It's ${fmtSize(r.files[0].size)}: ` : `${big === 1 ? 'One of them is' : `${big} of them are`} over ${discordSize()}: `}${discordTier()[2].replace(/\bit\b/, one || big === 1 ? 'it' : 'them')}.` : `${what}. Paste into Discord with Ctrl+V.`);
 }
 
 // cards fade in one after another in reading order (a wave), however the pictures happen to load
@@ -1552,6 +1615,7 @@ function paintCard(el, r) {
     img.decoding = 'async';
     img.onerror = () => { img.remove(); el.classList.add('noimg'); showCard(el); };
     img.src = r.url;
+    el.querySelector('.cback').style.backgroundImage = `url("${r.url}")`; // blurred, behind the glass and beside odd shapes
     // only shown once the picture is decoded, so it never pops in half-drawn
     (img.decode ? img.decode() : Promise.resolve()).then(() => { el.prepend(img); showCard(el); }, () => { el.prepend(img); showCard(el); });
   } else if (r && r.error && !r.triedPlayer) {
@@ -1601,18 +1665,29 @@ function openClip(c, el) {
 }
 
 // ---------- hover preview ----------
-const preview = { el: null, video: null, timer: null };
+// menu: the card whose menu is open. It keeps playing until the menu closes (also with the mouse on
+// the menu), and no other card starts meanwhile (his report, Dec 20).
+const preview = { el: null, video: null, timer: null, menu: null };
 function schedulePreview(el, c) {
   clearTimeout(preview.timer);
-  if ($('libgrid').classList.contains('scrolling')) return;
+  if (L.hoverPlay === false || $('libgrid').classList.contains('scrolling')) return; // off: Settings > Hover previews
+  if (!$('ctxmenu').hidden && preview.menu !== el) return;
+  if (preview.el === el) return; // back on the card whose menu is open: it plays on, not from the start
   preview.timer = setTimeout(() => startPreview(el, c), 120);
+}
+// the card under the mouse gets its preview without the mouse having to leave and come back
+// (after scrolling, and once a menu is dismissed)
+function previewUnderMouse() {
+  const el = document.elementFromPoint(mouseAt.x, mouseAt.y);
+  const cardEl = el && el.closest && el.closest('#libgrid .clip');
+  if (cardEl && cardEl !== preview.el) schedulePreview(cardEl, cardEl._clip);
 }
 function startPreview(el, c) {
   stopPreview();
   if (!el.isConnected || $('library').classList.contains('away')) return;
   if (!c.size) return; // an empty file (a recorder claiming the name) has nothing to play
   const vid = h('video');
-  vid.muted = true; vid.playsInline = true; vid.loop = true; vid.preload = 'auto';
+  vid.muted = !L.sound; vid.volume = listenVol * listenVol; vid.playsInline = true; vid.loop = true; vid.preload = 'auto';
   // Big clips are read from the drive as they play; the first time, the first frame shows up
   // well before the rest is buffered, so the picture would stall and jump. Wait until the
   // browser says it can keep playing, and only show the video once it has really drawn a few
@@ -1650,9 +1725,60 @@ function startPreview(el, c) {
   };
   requestAnimationFrame(tick);
 }
-// click or drag on the seek bar: while held, the preview pauses and only the knob follows the
-// mouse; letting go jumps there once and plays on
+// Sound for the previews: off until the speaker on a card is clicked, then on for every card, and remembered.
+// As loud as the editor's own volume.
+function showSound(b) {
+  setIco(b.firstChild, L.sound ? 'speaker' : 'speakerOff');
+  b.title = L.sound ? 'Mute' : 'Unmute';
+  b.setAttribute('aria-pressed', String(!!L.sound));
+}
+function setSound(on) {
+  L.sound = on; saveLibPrefs();
+  for (const el of V.els.values()) showSound(el.querySelector('.csnd'));
+  if (preview.video) preview.video.muted = !on;
+}
+// switching to a game or another window: the card left playing goes quiet
+window.addEventListener('blur', () => { if (preview.video) preview.video.muted = true; });
+window.addEventListener('focus', () => { if (preview.video) preview.video.muted = !L.sound; });
+
+// The seek bar works like YouTube's (measured there, Dec 20): a thin line on the video's bottom edge that
+// comes up into the video when the mouse is near it, with a small picture and the time of the moment under
+// the mouse. While it's held that picture fills the video, and the clip jumps once, when it's let go.
+let onBar = false; // the mouse went down on a seek bar
+window.addEventListener('pointerup', () => { onBar = false; }, true);
+window.addEventListener('pointercancel', () => { onBar = false; }, true);
+const PV_W = 132, BAR_IN = 12; // the picture's width, and how far the raised bar is from the sides (style.css)
+const bar = { el: null, box: null, video: null, want: null, busy: false };
+function barPicture(el, c, x) {
+  if (!c.size || $('libgrid').classList.contains('selecting')) return;
+  if (bar.el !== el) {
+    dropBar();
+    const box = h('div', 'pv'), vid = h('video'), time = h('span');
+    vid.muted = true; vid.playsInline = true; vid.preload = 'auto';
+    const next = () => { if (bar.video !== vid || bar.busy || bar.want === null || !vid.duration) return; bar.busy = true; vid.currentTime = bar.want; bar.want = null; };
+    vid.addEventListener('loadedmetadata', next);
+    vid.addEventListener('seeked', () => { bar.busy = false; vid.classList.add('on'); next(); });
+    vid.src = c.url;
+    box.append(vid, time);
+    el.querySelector('.hbar').append(box);
+    Object.assign(bar, { el, box, video: vid, want: null, busy: false, next });
+  }
+  const trk = el.querySelector('.trk'), r = trk.getBoundingClientRect(), w = el.clientWidth, left = el.getBoundingClientRect().left;
+  const f = Math.min(1, Math.max(0, (x - r.left) / r.width)), t = trimOf(c), dur = c.duration || bar.video.duration || 0;
+  bar.want = t ? t.a + f * (t.b - t.a) : f * dur;
+  bar.next();
+  bar.box.lastChild.textContent = fmtLen(f * (t ? t.len : dur));
+  bar.box.style.left = Math.max(PV_W / 2 + BAR_IN, Math.min(w - PV_W / 2 - BAR_IN, x - left)) + 'px';
+  const done = (parseFloat(el.querySelector('.fill').style.width) || 0) / 100, hov = el.querySelector('.hov');
+  hov.style.left = done * 100 + '%';
+  hov.style.width = Math.max(0, f - done) * 100 + '%';
+}
+function dropBar() {
+  if (bar.video) { bar.video.removeAttribute('src'); bar.video.load(); bar.box.remove(); }
+  bar.el = bar.box = bar.video = null;
+}
 function seekPreview(el, c, e) {
+  onBar = true;
   const trk = el.querySelector('.trk'), fill = el.querySelector('.fill');
   if (preview.el !== el) startPreview(el, c);
   const vid = preview.video;
@@ -1664,6 +1790,7 @@ function seekPreview(el, c, e) {
     fill.style.width = (f * 100) + '%';
   };
   preview.dragging = true;
+  barPicture(el, c, e.clientX);
   el.classList.add('scrubbing');
   vid.pause();
   at(e);
@@ -1684,6 +1811,7 @@ function seekPreview(el, c, e) {
 }
 function stopPreview() {
   clearTimeout(preview.timer);
+  dropBar();
   const vid = preview.video;
   if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); vid.remove(); }
   preview.el = preview.video = null;
@@ -1710,13 +1838,38 @@ function fillMenu(m, items) {
       b.onclick = show;
     } else {
       if (m.id === 'ctxmenu') b.addEventListener('mouseenter', () => { closeSub(); for (const x of m.querySelectorAll('.hassub')) x.classList.remove('subopen'); });
-      b.onclick = () => { hideMenu(); it.run(); };
+      b.onclick = () => { hideMenu(); stopPreview(); it.run(); }; // stopped first: renaming or deleting needs the file let go
     }
     m.append(b);
   }
 }
-function openMenu(x, y, items, alignRight, forName) {
-  stopPreview();
+// Every menu and popup fades in and out, very briefly, as in Windows (his rule, Dec 15: "like
+// milliseconds"). Showing one calls popIn; closing one calls popOut just before it's hidden or
+// removed. popOut leaves a copy that fades where the popup was and then goes, so the popup itself
+// still closes at once and every check of whether it's open stays as it was. The copy keeps the
+// id only when its look depends on it (#ctxmenu, #ctxsub); the real one comes first in the page,
+// so lookups by id still find it. Windows' "Animation effects" off (reduced motion) skips both.
+const POP_IN = 60, POP_OUT = 50;
+const popCalm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function popIn(el) {
+  if (!el || !el.animate || popCalm()) return;
+  el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: POP_IN, easing: 'ease-out' });
+}
+function popOut(el, keepId) {
+  if (!el || el.hidden || !el.isConnected || !el.animate || popCalm() || !el.getClientRects().length) return;
+  const g = el.cloneNode(true);
+  if (!keepId) g.removeAttribute('id');
+  g.classList.add('popghost');
+  g.setAttribute('aria-hidden', 'true');
+  el.after(g);
+  const done = () => g.remove();
+  g.animate([{ opacity: getComputedStyle(el).opacity }, { opacity: 0 }], { duration: POP_OUT, easing: 'ease-in', fill: 'forwards' }).finished.then(done, done);
+  setTimeout(done, POP_OUT + 100); // also when the page is too busy to run the animation
+}
+// cardEl: the card the menu is for, which plays on
+function openMenu(x, y, items, alignRight, forName, cardEl) {
+  if (!cardEl || preview.el !== cardEl) stopPreview();
+  preview.menu = cardEl || null;
   closeSub();
   const m = $('ctxmenu');
   m.dataset.for = forName || ''; // set before measuring: some menus are narrower (CSS by data-for)
@@ -1726,40 +1879,57 @@ function openMenu(x, y, items, alignRight, forName) {
   if (alignRight) x -= r.width;
   m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  popIn(m);
+  if (cardEl && preview.el !== cardEl) schedulePreview(cardEl, cardEl._clip); // right-clicked before it started
 }
 function openSub(btn, items) {
   let sm = $('ctxsub');
-  if (!sm) { sm = h('div'); sm.id = 'ctxsub'; document.body.append(sm); }
+  if (!sm) { sm = h('div'); sm.id = 'ctxsub'; sm.hidden = true; document.body.append(sm); }
+  const was = !sm.hidden && sm.dataset.from === btn.textContent;
+  if (!was) popOut(sm, true);
+  sm.dataset.from = btn.textContent;
   fillMenu(sm, items);
   sm.hidden = false;
   const r = btn.getBoundingClientRect(), mr = btn.parentElement.getBoundingClientRect(), w = sm.offsetWidth, ht = sm.offsetHeight;
   const x = mr.right - 2 + w > innerWidth - 8 ? mr.left - w + 2 : mr.right - 2; // right against the menu, like Spotify's
   sm.style.left = Math.max(8, x) + 'px';
   sm.style.top = Math.max(8, Math.min(r.top - 5, innerHeight - ht - 8)) + 'px';
+  if (!was) popIn(sm);
 }
-function closeSub() { const sm = $('ctxsub'); if (sm) sm.hidden = true; }
+function closeSub() { const sm = $('ctxsub'); if (sm && !sm.hidden) { popOut(sm, true); sm.hidden = true; } }
 function showMenu(x, y, c, el) {
   const many = L.sel.has(c.path) && L.sel.size > 1 ? selected() : null;
   if (many) {
     openMenu(x, y, [
       { icon: 'copy', text: `Copy ${many.length} Videos`, run: () => copyClips(many) },
+      many.some(x => !x.fav) ? { icon: 'star', text: `Add ${many.length} to Favorites`, run: () => setFav(many, true) }
+        : { icon: 'star', text: `Remove ${many.length} from Favorites`, run: () => setFav(many, false) },
       '-',
       { icon: 'trash', text: `Delete ${many.length} Videos`, run: () => trashClips(many), cls: 'danger' },
-    ]);
+    ], false, '', el);
     return;
   }
   openMenu(x, y, [
     { icon: 'copy', text: 'Copy Video', run: () => copyClips([c]) },
     { icon: 'scissors', text: 'Edit', run: () => openClip(c, el) },
     { icon: 'edit', text: 'Rename', run: () => renameClip(c) },
+    { icon: 'star', text: c.fav ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([c], !c.fav) },
     '-',
     { icon: 'folder', text: 'Show in Folder', run: () => T.libAction('reveal', c.path) },
     '-',
     { icon: 'trash', text: 'Delete', run: () => trashClips([c]), cls: 'danger' },
-  ]);
+  ], false, '', el);
+}
+// the menu closed: its card stops, unless the mouse is on it
+function dropMenuCard() {
+  const el = preview.menu;
+  preview.menu = null;
+  if (!el || el.matches(':hover')) return;
+  clearTimeout(preview.timer);
+  if (preview.el === el) stopPreview();
 }
 const MENU_BUTTONS = ['appmenu', 'libsort', 'gsortbtn', 'gpsort', 'qtsavemenu', 'qtcopymenu', 'qtmore']; // buttons that open a menu; clicking one again closes it
-function hideMenu() { $('ctxmenu').hidden = true; closeSub(); for (const id of MENU_BUTTONS) { const b = $(id); if (b) b.classList.remove('open'); } }
+function hideMenu() { const m = $('ctxmenu'); if (!m.hidden) { popOut(m, true); m.hidden = true; } closeSub(); dropMenuCard(); for (const id of MENU_BUTTONS) { const b = $(id); if (b) b.classList.remove('open'); } }
 // While any menu is open, a click outside it only closes it (like Discord): clicking the button that
 // opened it closes it, and clicking a card doesn't also open the clip. Every menu goes through
 // openMenu/#ctxmenu, so this covers all of them. A right-click elsewhere still opens that menu.
@@ -1768,6 +1938,7 @@ document.addEventListener('pointerdown', e => {
   if (m.hidden || m.contains(e.target) || (sub && sub.contains(e.target))) return;
   hideMenu();
   if (e.button !== 0) return;
+  previewUnderMouse();
   e.stopPropagation();
   const eat = ev => { ev.stopPropagation(); ev.preventDefault(); };
   window.addEventListener('click', eat, { capture: true, once: true });
@@ -1775,12 +1946,58 @@ document.addEventListener('pointerdown', e => {
 }, true);
 window.addEventListener('blur', hideMenu);
 
+// ---------- files that don't have their clip's name yet ----------
+// After the update that renames files along with clips: one question about the clips named before it, with
+// every old and new file name. Skip has the focus, so a stray Enter renames nothing.
+const plural = (n, one, many) => (n === 1 ? one : many.replace('#', n));
+async function askNames(x, once) {
+  const n = x.list.length, box = h('div', 'nameslist');
+  for (const f of x.list) {
+    const row = h('div', 'namesitem');
+    row.append(h('div', 'nm-old', f.name), h('div', 'nm-new', f.toName));
+    box.append(row);
+  }
+  const go = await choiceBox({
+    title: plural(n, 'Rename 1 file to match the name you gave it?', 'Rename # files to match the names you gave them?'),
+    body: (once ? 'Renaming a clip now renames its file too. ' : '') + plural(n, 'This file still has its old name.', 'These files still have their old names.') + ' You can put the old names back in Settings > File names.',
+    extra: box, focus: 0,
+    buttons: [{ text: once ? 'Skip' : 'Cancel', value: 'skip' }, { text: 'Rename', value: 'go', cls: 'primary' }],
+  });
+  if (once && go) await T.namesAnswered(); // (closed without an answer: asked again next time)
+  if (go !== 'go') return;
+  stopPreview();
+  tellNames(await T.namesApply(x.list.map(f => f.from)), 'Renamed');
+}
+// what happened, and why for every file that was left alone
+function tellNames(r, did) {
+  if (!r.ok) return libToast(r.error, 'err');
+  if (r.dry !== undefined) return libToast(`Test build: nothing was changed (${plural(r.dry, '1 file', '# files')}).`);
+  if (!r.left.length && !r.stopped) return libToast(`${did} ${plural(r.done, '1 file', '# files')}.`);
+  const out = [h('p', '', `${did} ${plural(r.done, '1 file', '# files')}.`)];
+  if (r.stopped) out.push(h('p', '', `Stopped at "${r.stopped.name}": ${r.stopped.why}${r.stopped.rest ? ` ${plural(r.stopped.rest, '1 more file was', '# more files were')} left alone.` : ''}`));
+  if (r.left.length) {
+    const ul = h('ul', 'notes');
+    for (const x of r.left) ul.append(h('li', '', `${x.name}: ${x.why}`));
+    out.push(h('p', '', 'Left alone:'), ul);
+  }
+  infoBox(r.stopped ? 'Not all files were renamed' : 'Some files kept their name', out);
+}
+// the question itself: once, on Home with nothing else open (What's new goes first)
+async function namesQuestion() {
+  const x = await T.namesPlan();
+  if (!x.ok || !x.ask) return;
+  const free = () => !document.querySelector('.modal-ov') && $('setov').hidden && !window.qtActivePath?.();
+  while (!free()) await new Promise(r => setTimeout(r, 500));
+  const y = await T.namesPlan(); // things may have changed while it waited
+  if (y.ok && y.ask && free()) askNames(y, true);
+}
+
 // ---------- rename (in the app; the file too with Settings > File names) ----------
 async function renameClip(c) {
-  const body = L.renameFiles ? 'The video file is renamed too (Settings > File names). The name is also used for exports and copies.'
+  const body = L.dry ? 'The name is used in the app and for exports and copies. In the test build the file itself always keeps its name.' : L.renameFiles ? 'The video file is renamed too (Settings > File names). The name is also used for exports and copies.'
     : 'The name is used in the app and for exports and copies. The file itself keeps its name (Settings > File names can change that).';
-  const t = await promptBox({ title: 'Rename clip', body, value: c.title || '', placeholder: clipTitle({ date: c.date }), ok: 'Save' });
-  if (t === null) return;
+  const t = await promptBox({ title: 'Rename clip', body, value: nameToEdit(c), placeholder: clipTitle({ ...c, title: null }), ok: 'Save' });
+  if (t === null || t.trim() === nameToEdit(c)) return;
   setClipTitle(c, t);
 }
 async function setClipTitle(c, t) {
@@ -1788,12 +2005,14 @@ async function setClipTitle(c, t) {
   const r = await T.renameClip(from, t);
   if (!r.ok) return libToast(r.error, 'err');
   c.title = r.title;
+  if (r.kept) libToast(`Saved the name. The file keeps its old one: ${r.kept}.`, 'err');
   updateCardEdit(c);
   if (window.qtTitleChanged) window.qtTitleChanged(from, r.title);
   if (r.path && !samePathR(r.path, from)) clipMoved({ from, to: r.path, name: r.name, url: r.url });
 }
 // a clip's file was renamed (Settings > File names): everything that knows it by its path follows
 function clipMoved({ from, to, name, url }) {
+  for (const x of H.list) if (x.clip && samePathR(x.clip, from)) x.clip = to; // Forward still finds it
   const move = c => { if (c && samePathR(c.path, from)) { c.path = to; c.name = name; c.url = url; } };
   if (L.data) L.data.clips.forEach(move);
   if (window.qtClipMoved) window.qtClipMoved(from, to, move);
@@ -1862,8 +2081,9 @@ function confirmBox({ title, body, ok = 'Delete', danger = true, value, placehol
 }
 const promptBox = o => confirmBox({ danger: false, ...o, value: o.value ?? '' });
 // a question with several answers: buttons [{ text, value, cls }] left to right (the last one is
-// the default for Enter); Esc, the x and clicking outside answer null
-function choiceBox({ title, body, buttons }) {
+// the default for Enter); Esc, the x and clicking outside answer null. `extra` goes under the text;
+// `focus`: the button that has the focus instead of the last one, which Enter then picks
+function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) {
   return new Promise(resolve => {
     hideTip(); hideMenu();
     const ov = h('div', 'modal-ov'), box = h('div', 'modal choice');
@@ -1874,15 +2094,15 @@ function choiceBox({ title, body, buttons }) {
     const key = e => {
       e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); done(null); }
-      else if (e.key === 'Enter' && document.activeElement && document.activeElement.parentElement !== row) { e.preventDefault(); done(buttons[buttons.length - 1].value); }
+      else if (e.key === 'Enter' && document.activeElement && document.activeElement.parentElement !== row) { e.preventDefault(); done(buttons[focus].value); }
     };
-    box.append(x, h('h2', '', title), h('p', '', body), row);
+    box.append(x, h('h2', '', title), h('p', '', body), ...(extra ? [extra] : []), row);
     ov.append(box); document.body.append(ov);
     requestAnimationFrame(() => ov.classList.add('on'));
     document.addEventListener('keydown', key, true);
     x.onclick = () => done(null);
     ov.addEventListener('pointerdown', e => { if (e.target === ov && e.button === 0) done(null); });
-    els[els.length - 1].focus();
+    els[focus].focus();
   });
 }
 
@@ -1993,7 +2213,7 @@ function libKey(e) {
     if (c) { e.preventDefault(); renameClip(c); return true; }
   }
   if (k === 'escape') {
-    if (!$('ctxmenu').hidden) hideMenu();
+    if (!$('ctxmenu').hidden) { hideMenu(); previewUnderMouse(); }
     else if (L.sel.size) clearSel();
     else if ($('libsearch').value) { $('libsearch').value = ''; L.q = ''; renderGrid(true); }
     else if (L.game !== 'all') navInput(-1, true);
@@ -2009,6 +2229,8 @@ function openSettings() {
   const ov = $('setov');
   if (!ov.hidden) return;
   ov.hidden = false;
+  setNav.picked = null;
+  $('setscroll').scrollTop = 0;
   requestAnimationFrame(() => ov.classList.add('on'));
   renderSettings();
 }
@@ -2025,22 +2247,70 @@ function closeSettings() {
 $('setclose').onclick = closeSettings;
 $('setov').addEventListener('pointerdown', e => { if (e.target === $('setov') && e.button === 0) closeSettings(); });
 
+// One long page in four groups, with a list on the left that jumps to them (as in Encore, his call
+// Dec 20; separate pages are the fallback if he doesn't like it). The list follows the scrolling.
+const SET_GROUPS = [['library', 'Library'], ['editing', 'Editing'], ['sharing', 'Sharing'], ['app', 'App']];
+const setNav = { picked: null }; // the group just clicked stays lit until you scroll: a short last one can't reach the top
+function markSetNav() {
+  const sc = $('setscroll'), top = sc.getBoundingClientRect().top;
+  let cur = setNav.picked || SET_GROUPS[0][0];
+  if (!setNav.picked) {
+    for (const g of $('setbody').querySelectorAll('.setgroup')) if (g.getBoundingClientRect().top - top < 90) cur = g.dataset.group;
+    if (sc.scrollTop > 0 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) cur = SET_GROUPS[SET_GROUPS.length - 1][0];
+  }
+  for (const b of $('setnav').children) b.setAttribute('aria-current', b.dataset.group === cur);
+}
+for (const [id, name] of SET_GROUPS) {
+  const b = h('button', '', name);
+  b.dataset.group = id;
+  b.onclick = () => {
+    const g = $('setbody').querySelector(`.setgroup[data-group="${id}"]`), sc = $('setscroll');
+    if (!g) return;
+    setNav.picked = id;
+    markSetNav();
+    sc.scrollTo({ top: sc.scrollTop + g.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8, behavior: popCalm() ? 'auto' : 'smooth' });
+  };
+  $('setnav').append(b);
+}
+$('setscroll').addEventListener('scroll', markSetNav, { passive: true });
+for (const ev of ['wheel', 'pointerdown', 'keydown']) $('setscroll').addEventListener(ev, () => { setNav.picked = null; }, { passive: true });
+
 async function renderSettings() {
   const r = await T.settingsGet();
   const box = $('setbody');
   box.replaceChildren();
   if (!r.ok) { box.append(h('div', 'setnote', r.error)); return; }
-  const section = (title, note) => {
+  useSettings(r);
+  const groups = {};
+  for (const [id, name] of SET_GROUPS) {
+    const g = groups[id] = h('div', 'setgroup');
+    g.dataset.group = id;
+    g.append(h('h2', '', name));
+    box.append(g);
+  }
+  const section = (group, title, note) => {
     const s = h('section', 'setsec');
     s.append(h('h3', '', title));
     if (note) s.append(h('p', 'setnote', note));
-    box.append(s);
+    groups[group].append(s);
     return s;
+  };
+  // a card of choices, one of them on: [value, name, note]
+  const choices = (opts, cur, pick) => {
+    const c = h('div', 'setcard');
+    for (const [id, name, note] of opts) {
+      const row = h('button', 'setrow setopt' + (cur === id ? ' on' : ''));
+      const t = h('div', 'settext'); t.append(h('div', 'setname', name), h('div', 'setpath wrap', note));
+      row.append(h('span', 'radio'), t);
+      row.onclick = () => { if (cur !== id) pick(id); };
+      c.append(row);
+    }
+    return c;
   };
   const after = async fn => { const x = await fn(); if (x && !x.ok) libToast(x.error, 'err'); L.dirty = true; L.thumbs.clear(); renderSettings(); };
 
   // clip folders
-  const fs = section('Clip folders', 'Where the library looks. NVIDIA and Discord folders are found automatically; removing one only hides it, nothing is deleted. You can also drop a folder onto the window to add it.');
+  const fs = section('library', 'Clip folders', 'Where the library looks. NVIDIA and Discord folders are found automatically; removing one only hides it, nothing is deleted. You can also drop a folder onto the window to add it.');
   const list = h('div', 'setcard');
   for (const f of r.folders) {
     const row = h('div', 'setrow');
@@ -2071,11 +2341,11 @@ async function renderSettings() {
   }
   fs.append(btns);
 
-  // file names: Rename and Replace original can rename the file itself (off by default)
-  const fns = section('File names', 'Exports are saved next to the clip they come from. Names you give clips are used for exports and copies.');
+  // file names: Rename and Replace original rename the file itself (on by default)
+  const fns = section('library', 'File names', 'Names you give clips are used for exports and copies.');
   const fnc = h('div', 'setcard');
-  for (const [id, name, note] of [[false, 'Keep the original file names', 'Renaming a clip only changes its name in Backstage.'],
-    [true, 'Rename the files too', 'Renaming a clip, or using Replace original on a named clip, renames the video file too, so you can find it outside Backstage. A clip open in the editor is renamed when you leave it.']]) {
+  for (const [id, name, note] of [[true, 'Rename the files too', 'Renaming a clip, or using Replace original on a named clip, renames the video file too, so you can find it outside Backstage. A clip open in the editor is renamed when you leave it.'],
+    [false, 'Keep the original file names', 'Renaming a clip only changes its name in Backstage.']]) {
     const row = h('button', 'setrow setopt' + (r.renameFiles === id ? ' on' : ''));
     const t = h('div', 'settext'); t.append(h('div', 'setname', name), h('div', 'setpath wrap', note));
     row.append(h('span', 'radio'), t);
@@ -2083,9 +2353,79 @@ async function renderSettings() {
     fnc.append(row);
   }
   fns.append(fnc);
+  // clips named before that, and the way back
+  T.namesPlan().then(x => {
+    if (!x.ok || !fnc.isConnected) return;
+    const line = (title, note, btn, go) => {
+      const row = h('div', 'setrow namesrow'), t = h('div', 'settext'), b = h('button', 'btn sm ghost', btn);
+      t.append(h('div', 'setname', title), h('div', 'setpath wrap', note));
+      b.onclick = async () => { b.disabled = true; await go(); renderSettings(); };
+      row.append(t, b); fnc.append(row);
+    };
+    const n = x.list.length;
+    if (n) line(n === 1 ? "1 file doesn't have its clip's name" : `${n} files don't have their clip's name`, 'You named the clip and the file kept its old name.', 'Rename...', () => askNames(x, false));
+    if (x.back) line(x.back === 1 ? '1 file was renamed to match its clip' : `${x.back} files were renamed to match their clips`, 'Puts the old file names back. The names in Backstage stay.', 'Put Back...', async () => {
+      if (await confirmBox({ title: x.back === 1 ? 'Put the old file name back?' : `Put ${x.back} old file names back?`, body: 'The clips keep their names in Backstage.', ok: 'Put Back', danger: false })) tellNames(await T.namesBack(), 'Put back');
+    });
+  });
+
+  // hover previews
+  section('library', 'Hover previews', 'What a clip does when the mouse is on it.').append(choices([
+    [true, 'Play the clip', 'Plays without sound, from the start of the trim.'],
+    [false, 'Just show the picture', 'You can still press the bar on a clip to look through it.'],
+  ], r.hoverPlay, async id => { await T.settingsSet({ hoverPlay: id }); useSettings({ ...r, hoverPlay: id }); renderSettings(); }));
+
+  // skip length
+  const sks = section('editing', 'Skip length', 'How far the skip buttons and the J and L keys move.');
+  const skc = h('div', 'setcard'), skr = h('div', 'setrow');
+  for (const n of [5, 10, 15]) {
+    const b = h('button', 'chip' + (r.skip === n ? ' on' : ''), `${n} seconds`);
+    b.onclick = async () => { if (r.skip === n) return; await T.settingsSet({ skip: n }); renderSettings(); };
+    skr.append(b);
+  }
+  skc.append(skr);
+  sks.append(skc);
+
+  // where exports go
+  const exs = section('sharing', 'Exports', 'Where exported videos and audio are saved.');
+  const pickExports = async what => {
+    const x = await T.exportFolder(what);
+    if (!x.ok) { libToast(x.error, 'err'); return; }
+    if (!x.changed) return;
+    // the folder joins the library, ticked right away when only some folders are ticked
+    if (L.folders && x.added && !L.folders.some(p => samePathR(p, x.added))) { L.folders.push(x.added); saveLibPrefs(); }
+    L.dirty = true;
+    renderSettings();
+  };
+  const exc = choices([
+    ['clip', 'Next to the clip', 'An export lands in the same folder as the clip it came from.'],
+    ['pick', 'In one folder', r.exportTo ? 'Every export goes there, and it shows in your library.' : 'Choose a folder for every export. It shows in your library too.'],
+  ], r.exportTo ? 'pick' : 'clip', pickExports);
+  if (r.exportTo) {
+    const row = h('div', 'setrow'), t = h('div', 'settext'), b = h('button', 'btn sm ghost', 'Change...');
+    t.append(h('div', 'setname', folderName(r.exportTo)), h('div', 'setpath', r.exportTo));
+    b.onclick = () => pickExports('pick');
+    row.append(iconAvatar('folder', '#2e2d31'), t, b);
+    exc.append(row);
+  }
+  exs.append(exc);
+
+  // Discord's upload limit: what Copy under / Export under aim for and when a copy is called too big
+  L.discordLimit = r.discordLimit;
+  const dus = section('sharing', 'Discord uploads', 'The biggest file you can send on Discord. Copy under and Export under make the video fit it, and a copy that\'s too big says so.');
+  const duc = h('div', 'setcard');
+  for (const [mb, name, note] of [[20, 'Free (20 MB)', 'Without Nitro.'], [50, 'Nitro Basic (50 MB)', ''], [1024, 'Nitro (1 GB)', 'Copy under only makes a smaller file when the clip is over 1 GB.']]) {
+    const row = h('button', 'setrow setopt' + (r.discordLimit === mb ? ' on' : ''));
+    const t = h('div', 'settext'); t.append(h('div', 'setname', name));
+    if (note) t.append(h('div', 'setpath wrap', note));
+    row.append(h('span', 'radio'), t);
+    row.onclick = async () => { if (r.discordLimit === mb) return; await T.settingsSet({ discordLimit: mb }); L.discordLimit = mb; renderSettings(); };
+    duc.append(row);
+  }
+  dus.append(duc);
 
   // Discord account
-  const ds = section('Your Discord account', 'Used to label your own voice "You" in Discord clips. Found automatically from the clips you saved; set it here if it picks the wrong person.');
+  const ds = section('sharing', 'Your Discord account', 'Used to label your own voice "You" in Discord clips. Found automatically from the clips you saved; set it here if it picks the wrong person.');
   const card = h('div', 'setcard');
   const row = h('div', 'setrow');
   const txt = h('div', 'settext');
@@ -2110,7 +2450,7 @@ async function renderSettings() {
 
   // deleting
   L.deleteMode = r.deleteMode;
-  const dls = section('Deleting', 'What Delete does with clips and game folders. You are always asked first.');
+  const dls = section('library', 'Deleting', 'What Delete does with clips and game folders. You are always asked first.');
   const dlc = h('div', 'setcard');
   for (const [id, name, note] of [['recycle', 'Move to the Recycle Bin', 'You can still get them back from the Recycle Bin.'], ['delete', 'Delete permanently', 'Gone right away, and the space is freed. They can\'t be brought back.']]) {
     const row = h('button', 'setrow setopt' + (r.deleteMode === id ? ' on' : ''));
@@ -2123,7 +2463,7 @@ async function renderSettings() {
 
   // saving edits made in the editor's Edit view (Trim always saves as you go)
   L.editSave = r.editSave;
-  const svs = section('Saving edits', 'How changes made in Edit are kept. Trims made in Trim always save as you go.');
+  const svs = section('editing', 'Saving edits', 'How changes made in Edit are kept. Trims made in Trim always save as you go.');
   const esc = h('div', 'setcard');
   for (const [id, name, note] of [['manual', 'Save Changes or Cancel', 'Edit has Cancel and Save Changes buttons, and asks before leaving with unsaved changes.'], ['auto', 'Save automatically', 'Changes save as you make them; Edit just has Back to Trim.']]) {
     const row = h('button', 'setrow setopt' + (r.editSave === id ? ' on' : ''));
@@ -2135,7 +2475,7 @@ async function renderSettings() {
   svs.append(esc);
 
   // updates
-  const us = section('Updates', 'New versions come from the GitHub releases page.');
+  const us = section('app', 'Updates', 'New versions come from the GitHub releases page.');
   const uc = h('div', 'setcard');
   const modes = [['ask', 'Ask first', 'Tells you when there is an update and shows what changed. Nothing downloads until you click Download.'],
     ['auto', 'Automatic', 'Downloads updates in the background and installs them the next time the app restarts.'],
@@ -2157,7 +2497,7 @@ async function renderSettings() {
   us.append(uc);
 
   // thumbnails
-  const ts = section('Thumbnails', 'Previews for the library are saved so they load instantly. Clearing them is safe; they get made again as you scroll.');
+  const ts = section('app', 'Thumbnails', 'Previews for the library are saved so they load instantly. Clearing them is safe; they get made again as you scroll.');
   const tc = h('div', 'setcard');
   const trow = h('div', 'setrow');
   trow.append(h('div', 'settext', `${r.cache.files} files  ·  ${fmtSize(r.cache.bytes)}`));
@@ -2168,7 +2508,7 @@ async function renderSettings() {
   ts.append(tc);
 
   // empty folders
-  const es = section('Empty folders', 'NVIDIA makes a folder for every game it sees, even if you never saved a clip. Folders with no files at all can go.');
+  const es = section('library', 'Empty folders', 'NVIDIA makes a folder for every game it sees, even if you never saved a clip. Folders with no files at all can go.');
   const ec = h('div', 'setcard');
   const erow = h('div', 'setrow');
   const etxt = h('div', 'settext', 'Checking...');
@@ -2198,7 +2538,7 @@ async function renderSettings() {
   });
 
   // help add recording software (optional)
-  const rs = section('Help add recording software', "Optional. If the app didn't find your recording software's folder by itself, you can send how that software stores its clips, so a later version finds it automatically for everyone. You'll see exactly what's sent before anything goes out.");
+  const rs = section('app', 'Help add recording software', "Optional. If the app didn't find your recording software's folder by itself, you can send how that software stores its clips, so a later version finds it automatically for everyone. You'll see exactly what's sent before anything goes out.");
   const rc = h('div', 'setcard');
   const rrow = h('div', 'setrow');
   rrow.append(h('div', 'settext', 'Looking at your folders...'));
@@ -2218,7 +2558,8 @@ async function renderSettings() {
     }
   });
 
-  box.append(h('p', 'setnote ver', `${T.appName} ${r.version}`));
+  groups.app.append(h('p', 'setnote ver', `${T.appName} ${r.version}`));
+  markSetNav();
 }
 
 // ---------- start ----------

@@ -76,8 +76,9 @@ const LIST = { v: 2, games: [
     } else { // online: Discord's real list, with programs
       check(now.v === 2 && now.games.length > 1000, 'old games.json is downloaded again in the new format', now.v);
       check(/^app:/.test(by(g, cod).game), "with Discord's real list, cod.exe is a game", by(g, cod));
-      const wow = now.games.find(x => x[3] === 'World of Warcraft');
-      check(wow && !wow[2].split('|').includes('wow.exe'), "a program two games share (wow.exe, also Classic's) is left out", wow && wow[2]);
+      // (Discord's entries come and go: on Dec 20, 2026 World of Warcraft itself had no icon and was left out)
+      const wow = now.games.filter(x => x[2].split('|').includes('wow.exe')).map(x => x[3]);
+      check(!wow.length, "a program two games share (wow.exe, also Classic's) is left out", wow);
     }
     check(!errs.length, 'no page errors (old list)', errs);
   } finally { await app.close(); }

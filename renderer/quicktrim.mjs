@@ -92,6 +92,7 @@ async function qtHide() {
 window.qtHide = qtHide;
 window.qtIsOpen = () => Q.visible;
 window.qtActivePath = () => (Q.visible && Q.tab ? Q.tab.clip.path : null);
+window.qtActiveClip = () => Q.tab && Q.tab.clip;
 window.qtHasTab = p => !!findTab(p);
 window.qtActivatePath = p => { const t = findTab(p); if (t) activate(t); return !!t; };
 window.closeActiveTab = () => qtHide();
@@ -117,6 +118,7 @@ function showEditor(on) {
     $('library').classList.remove('away');
     window.removeEventListener('keydown', onKey, true);
     $('qthelpbox') && $('qthelpbox').remove();
+    setFull(false);
     if (L.dirty) loadLibrary();
   }
   $('libtab').classList.toggle('active', !on);
@@ -134,6 +136,7 @@ async function closeTab(tab, quiet) {
 // clips about to be deleted: close their tabs first so the files aren't in use
 window.qtCloseTabsFor = async (paths, dirs) => {
   const under = p => paths.some(x => samePathR(x, p)) || dirs.some(d => String(p).toLowerCase().startsWith(String(d).toLowerCase().replace(/[\\/]+$/, '') + (d.includes('\\') ? '\\' : '/')));
+  for (const p of H.outside.keys()) if (under(p)) H.outside.delete(p);
   for (const t of Q.tabs.slice()) if (under(t.clip.path)) await closeTab(t);
 };
 
@@ -578,8 +581,8 @@ dragGrip($('qttlgrip'), e => {
 function editTitle() {
   if (!Q.clip) return;
   const inp = $('qttitlein');
-  inp.value = Q.clip.title || '';
-  inp.placeholder = `Clip from ${fmtWhen(Q.clip.date)}`;
+  inp.value = nameToEdit(Q.clip);
+  inp.placeholder = clipTitle({ ...Q.clip, title: null });
   $('qttitle').hidden = true;
   inp.hidden = false;
   inp.focus(); inp.select();
@@ -589,7 +592,7 @@ function endTitle(save) {
   if (inp.hidden) return;
   inp.hidden = true;
   $('qttitle').hidden = false;
-  if (save && Q.clip && inp.value.trim() !== (Q.clip.title || '')) setClipTitle(Q.clip, inp.value);
+  if (save && Q.clip && inp.value.trim() !== nameToEdit(Q.clip)) setClipTitle(Q.clip, inp.value);
 }
 $('qttitle').onclick = editTitle;
 $('qttitlein').addEventListener('keydown', e => {
@@ -632,8 +635,9 @@ async function play(from = Q.t) {
   if (from < Q.tin - 0.01 || from >= Q.tout - 0.03) from = Q.tin;
   Q.playing = true;
   Q.starting = true; // until the sound is scheduled, the clock holds at `from`
-  for (const b of [$('qtplay'), $('etlplay')]) setIco(b.firstElementChild, 'pause');
+  for (const b of [$('qtplay'), $('etlplay'), $('fsplay')]) setIco(b.firstElementChild, 'pause');
   Q.base = { t: from, p: performance.now() };
+  fsWake();
   Q.player.play(clock, from);
   if (Q.session) await Q.session.play(from);
   Q.base = { t: from, p: performance.now() };
@@ -644,13 +648,15 @@ function pause() {
   Q.t = qclamp(clock(), Q.tin, Q.tout);
   Q.playing = false;
   Q.starting = false;
-  for (const b of [$('qtplay'), $('etlplay')]) setIco(b.firstElementChild, 'play');
+  for (const b of [$('qtplay'), $('etlplay'), $('fsplay')]) setIco(b.firstElementChild, 'play');
+  fsWake();
   if (Q.session) Q.session.pause();
   if (Q.player) Q.player.stop();
 }
 const toggle = () => (Q.playing ? pause() : play());
 $('qtplay').onclick = toggle;
 $('etlplay').onclick = toggle;
+$('fsplay').onclick = toggle;
 function seekTo(t) {
   Q.t = qclamp(t, Q.tin, Q.tout);
   if (Q.playing) { play(Q.t); return; }
@@ -666,19 +672,100 @@ $('qtfback').onclick = $('etlfback').onclick = () => { pause(); seekTo(Q.t - 1 /
 $('qtffwd').onclick = $('etlffwd').onclick = () => { pause(); seekTo(Q.t + 1 / Q.fps); };
 window.qtDropFile = (p, x, y) => (Q.info && !Q.exporting ? FX.dropFile(p, x, y) : null);
 $('qttoend').onclick = $('etltoend').onclick = () => { pause(); seekTo(Q.tout - 1 / Q.fps); };
-$('qtback').onclick = $('etlback').onclick = () => seekTo(now() - 10);
-$('qtfwd').onclick = $('etlfwd').onclick = () => seekTo(now() + 10);
-function showLoop() { for (const b of [$('qtloop'), $('etlloop')]) { b.classList.toggle('on', Q.loop); b.dataset.tip = Q.loop ? 'Looping the trim (click to play through once)' : 'Loop the trim while playing'; } }
-$('qtloop').onclick = $('etlloop').onclick = () => { Q.loop = !Q.loop; showLoop(); try { localStorage.setItem('qtLoop', Q.loop ? 'on' : 'off'); } catch (e) { /* ignore */ } };
+$('qtback').onclick = $('etlback').onclick = $('fsback').onclick = () => seekTo(now() - skipSecs());
+$('qtfwd').onclick = $('etlfwd').onclick = $('fsfwd').onclick = () => seekTo(now() + skipSecs());
+// Settings > Skip length: the buttons show and say how far they go
+window.qtSkipChanged = () => {
+  const n = skipSecs();
+  for (const id of ['qtback', 'etlback', 'fsback', 'qtfwd', 'etlfwd', 'fsfwd']) {
+    const b = $(id), back = id.endsWith('back');
+    setIco(b.querySelector('.ico'), (back ? 'back' : 'fwd') + n);
+    b.title = back ? `Back ${n} seconds (J)` : `Forward ${n} seconds (L)`;
+  }
+};
+window.qtSkipChanged();
+function showLoop() { for (const b of [$('qtloop'), $('etlloop'), $('fsloop')]) { b.classList.toggle('on', Q.loop); b.dataset.tip = 'Loop the trim'; } }
+$('qtloop').onclick = $('etlloop').onclick = $('fsloop').onclick = () => { Q.loop = !Q.loop; showLoop(); try { localStorage.setItem('qtLoop', Q.loop ? 'on' : 'off'); } catch (e) { /* ignore */ } };
 showLoop();
 // click the picture to play / pause, with a quick icon like most players
-$('qtstage').addEventListener('click', e => { if (!e.target.closest('#qtedit')) stageToggle(); });
+// (the path, not target.closest: the play button swaps its icon during the click, detaching the target)
+$('qtstage').addEventListener('click', e => { if (!e.composedPath().some(n => n.id === 'qtedit' || n.id === 'qtfsbar')) stageToggle(); });
 function stageToggle() {
   if (!Q.player || Q.exporting) return;
   toggle();
   const f = $('qtflash');
   f.replaceChildren(icoSpan(Q.playing ? 'play' : 'pause'));
   f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
+}
+
+// ---------- full screen ----------
+// The picture fills the screen (the window goes full screen too) with a small play bar over it, as in
+// a video player: the bar and the pointer hide while it plays and the mouse is still. F or the button
+// toggles it, Esc leaves. It plays the trim as it will come out (speed parts and effects included);
+// the bar's seek line spans the trim in the timeline's time.
+const FS = { on: false, was: false, idle: null, drag: false, wasPlaying: false };
+async function setFull(on) {
+  on = !!on && Q.visible && !!Q.info;
+  if (on === FS.on) return;
+  FS.on = on;
+  hideMenu();
+  closeHelp();
+  if (on) {
+    // a picture tool (crop, draw...) ends and the selection goes, so only the picture shows
+    for (let n = 0; n < 3 && FX.onKey({ key: 'Escape' }, 'escape'); n++) { /* again */ }
+    $('fstitle').textContent = Q.clip ? clipTitle(Q.clip) : '';
+  }
+  document.body.classList.toggle('qtfull', on);
+  fsWake();
+  if (on) { const r = await T.win('full-on'); FS.was = !!(r && r.was); }
+  else if (!FS.was) T.win('full-off');
+}
+window.qtFull = () => FS.on; // tests
+$('qtfull').onclick = $('etlfull').onclick = () => setFull(true);
+$('fsexit').onclick = () => setFull(false);
+// the bar and the pointer show on any mouse move; while playing they hide again after 2.5 s
+function fsWake() {
+  clearTimeout(FS.idle);
+  $('qtstage').classList.remove('fsidle');
+  if (FS.on && Q.playing && !FS.drag) FS.idle = setTimeout(() => { if (FS.on && Q.playing && !FS.drag && !$('qtfsbar').matches(':hover')) $('qtstage').classList.add('fsidle'); }, 2500);
+}
+$('qtstage').addEventListener('pointermove', () => { if (FS.on) fsWake(); });
+// the mouse leaving the player (another screen, another window) hides the bar at once while playing
+function fsSleep() {
+  if (!FS.on || !Q.playing || FS.drag) return;
+  clearTimeout(FS.idle);
+  $('qtstage').classList.add('fsidle');
+}
+$('qtstage').addEventListener('pointerleave', fsSleep);
+window.addEventListener('blur', fsSleep);
+// seek line: timeline time across the trim
+function fsTimeAt(e) {
+  const r = $('fsseek').getBoundingClientRect(), m = FX.map(), oa = m.toOut(Q.tin), oz = m.toOut(Q.tout);
+  return qclamp(m.toClip(oa + qclamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1) * (oz - oa)), Q.tin, Q.tout);
+}
+$('fsseek').addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !Q.player || Q.exporting) return;
+  $('fsseek').setPointerCapture(e.pointerId);
+  FS.drag = true; FS.wasPlaying = Q.playing;
+  pause();
+  Q.t = fsTimeAt(e); Q.player.show(Q.t);
+  fsWake();
+});
+$('fsseek').addEventListener('pointermove', e => { if (FS.drag) { Q.t = fsTimeAt(e); Q.player.show(Q.t); } });
+for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) $('fsseek').addEventListener(ev, () => {
+  if (!FS.drag) return;
+  FS.drag = false;
+  if (FS.wasPlaying && Q.t < Q.tout - 0.05) play(Q.t); else seekTo(Q.t);
+  fsWake();
+});
+$('fsvol').addEventListener('input', () => { listenVol = Number($('fsvol').value) / 100; listenMute = false; applyListen(); showListen(); });
+$('fsmute').onclick = () => { listenMute = !listenMute; applyListen(); showListen(); };
+function fsFrame() {
+  const m = FX.map(), oa = m.toOut(Q.tin), oz = m.toOut(Q.tout), p = oz > oa ? qclamp((m.toOut(Q.t) - oa) / (oz - oa), 0, 1) : 0;
+  $('fsfill').style.width = p * 100 + '%';
+  $('fsknob').style.left = p * 100 + '%';
+  $('fscur').textContent = fmt(m.toOut(Q.t) - oa);
+  $('fslen').textContent = fmt(oz - oa);
 }
 
 // one drawing loop, running while the editor is showing
@@ -699,6 +786,7 @@ function frame() {
   if (fd.vout) vk = Math.min(vk, qclamp((oz - ot) / fd.vout, 0, 1));
   $('qtview').style.opacity = vk;
   $('qtframe').textContent = `frame ${Math.round(Q.t * Q.fps)}`;
+  if (FS.on) fsFrame();
   $('qtph').style.left = qpct(Q.t) + '%';
   $('qtsel').style.left = `calc(${qpct(Q.tin)}% - 4px)`;
   $('qtsel').style.width = `calc(${qpct(Q.tout) - qpct(Q.tin)}% + 8px)`;
@@ -713,7 +801,10 @@ function frame() {
   $('qtlen').textContent = fmt(outLen);
   $('qtof').textContent = ` of ${fmt(Q.dur)}`;
   const whole = Q.tin <= 0.01 && Q.tout >= Q.dur - 0.01 && m.identity, sz = Q.info && Q.info.size;
-  $('qtsize').textContent = sz ? (whole ? `Size ${fmtSize(sz)}` : `Size ≈ ${fmtSize(estSize(sz, outLen, Q.dur))} (from ${fmtSize(sz)})`) : '';
+  const outSz = sz ? (whole ? sz : estSize(sz, outLen, Q.dur)) : 0;
+  $('qtsize').textContent = sz ? (whole ? `Size ${fmtSize(sz)}` : `Size ≈ ${fmtSize(outSz)} (from ${fmtSize(sz)})`) : '';
+  // over Discord's limit (Settings > Discord uploads): the size turns amber
+  $('qtsize').classList.toggle('over', outSz > discordBytes());
   if (document.activeElement !== $('qtin')) $('qtin').value = fmt(Q.tin);
   if (document.activeElement !== $('qtout')) $('qtout').value = fmt(Q.tout);
   $('qtreset').disabled = !(Q.tin > 0.01 || Q.tout < Q.dur - 0.01);
@@ -917,7 +1008,6 @@ function buildAudioRows() {
   for (const g of Q.groups) if (!g.silent) box.append(groupRow(g));
   if (quiet.length) {
     const fold = h('button', 'qt-silentfold' + (Q.silentOpen ? ' open' : ''));
-    fold.title = 'These tracks have no sound at all in this clip';
     fold.append(icoSpan('chev'), h('span', '', `${quiet.length} silent track${quiet.length > 1 ? 's' : ''}`));
     fold.onclick = () => { Q.silentOpen = !Q.silentOpen; buildAudioRows(); FX.renderAll(); };
     box.append(fold);
@@ -963,7 +1053,7 @@ function buildAudioRows() {
     const row = h('div', 'qt-arow' + (x.open ? ' open' : '') + (x.mute ? ' muted' : '') + (x.missing ? ' missing' : ''));
     const head = h('div', 'qt-ahead');
     const name = h('button', 'qt-aname');
-    name.title = x.missing ? `Not found: ${x.path}` : 'Volume';
+    name.title = x.missing ? 'File not found' : 'Volume';
     name.append(icoSpan('music'), h('span', 'qt-anametext', x.name + (x.missing ? ' (missing)' : '')), h('span', 'qt-avol', Math.abs(x.vol - 1) > 0.001 ? Math.round(x.vol * 100) + '%' : ''));
     name.onclick = () => { x.open = !x.open; buildAudioRows(); };
     const mute = h('button', 'ibtn sm qt-amute');
@@ -971,7 +1061,7 @@ function buildAudioRows() {
     mute.append(icoSpan(x.mute ? 'speakerOff' : 'speaker'));
     mute.onclick = () => { x.mute = !x.mute; applyGains(); buildAudioRows(); FX.renderAll(); scheduleSave(); };
     const del = h('button', 'ibtn sm');
-    del.title = 'Remove this audio';
+    del.title = 'Remove audio';
     del.append(icoSpan('trash'));
     del.onclick = () => FX.remove(x.id);
     head.append(name, ptsBtn('s:' + x.id), mute, del);
@@ -995,7 +1085,7 @@ function buildAudioRows() {
 // volume points for a row: opens its track on the timeline
 function ptsBtn(key) {
   const b = h('button', 'ibtn sm qt-apts' + (FX.allPts()[key] ? ' on' : ''));
-  b.title = 'Volume points: change the volume over time on Edit\'s timeline';
+  b.title = 'Volume points (in Edit)';
   b.append(icoSpan('points'));
   // in Edit, that row (or added sound) gets selected: its Properties say how to add points
   b.onclick = () => { if (Q.level !== 'edit') setLevel('edit'); FX.select(key.startsWith('s:') ? key.slice(2) : 'row:' + key); };
@@ -1047,6 +1137,9 @@ function showListen() {
   $('qtlvol').value = Math.round(listenVol * 100);
   setIco($('qtlmute').firstElementChild, listenMute || !listenVol ? 'headphonesOff' : 'headphones');
   $('qtlmute').classList.toggle('off', listenMute);
+  $('fsvol').value = $('qtlvol').value;
+  setIco($('fsmute').firstElementChild, listenMute || !listenVol ? 'headphonesOff' : 'headphones');
+  $('fsmute').classList.toggle('off', listenMute);
 }
 $('qtlvol').addEventListener('input', () => { listenVol = Number($('qtlvol').value) / 100; listenMute = false; applyListen(); showListen(); });
 $('qtlmute').onclick = () => { listenMute = !listenMute; applyListen(); showListen(); };
@@ -1110,7 +1203,7 @@ async function exportAs(as, dest, target) {
   const file = r.out.split(/[\\/]/).pop();
   if (dest === 'clipboard') {
     done({ title: as === 'audio' ? 'Audio copied' : 'Copied', detail: `${file}  ·  ${fmtSize(r.size)}`,
-      warn: r.size > 20 * 1048576 && as !== 'audio' ? 'Over 20 MB: Discord needs Nitro to send it. Try Copy under 20 MB.' : 'Paste into Discord with Ctrl+V.', ms: 9000 });
+      warn: r.size > discordBytes() && as !== 'audio' ? `Over ${discordSize()}: ${discordTier()[2]}.${target ? '' : ` Try Copy under ${discordSize()}.`}` : 'Paste into Discord with Ctrl+V.', ms: 9000 });
   } else {
     done({ title: 'Exported', detail: `${file}  ·  ${fmtSize(r.size)}`, actions: [{ text: 'Show in folder', run: () => T.reveal(r.out) }], ms: 12000 });
     if (L.data) L.dirty = true;
@@ -1183,7 +1276,7 @@ $('qtsavemenu').onclick = e => {
   if (menuOpenFor('qtsavemenu')) return;
   menuAbove('qtsavemenu', [
     { icon: 'export', text: 'Export as...', run: () => exportAs('video', 'saveas') },
-    { icon: 'export', text: 'Export under 20 MB (Discord)', run: () => exportAs('video', 'save', 20 * 1048576) },
+    { icon: 'export', text: `Export under ${discordSize()} (Discord)`, run: () => exportAs('video', 'save', discordBytes()) },
     { icon: 'music', text: 'Export audio as...', run: () => exportAs('audio', 'saveas') },
     '-',
     { icon: 'replace', text: 'Replace original', run: replaceOriginal, cls: 'danger', disabled: !trimmedNow() },
@@ -1193,7 +1286,7 @@ $('qtcopymenu').onclick = e => {
   e.stopPropagation();
   if (menuOpenFor('qtcopymenu')) return;
   menuAbove('qtcopymenu', [
-    { icon: 'copy', text: 'Copy under 20 MB (Discord)', run: () => exportAs('video', 'clipboard', 20 * 1048576) },
+    { icon: 'copy', text: `Copy under ${discordSize()} (Discord)`, run: () => exportAs('video', 'clipboard', discordBytes()) },
     { icon: 'music', text: 'Copy Audio', run: () => exportAs('audio', 'clipboard') },
   ]);
 };
@@ -1209,37 +1302,53 @@ $('qtmore').onclick = e => {
     { icon: 'export', text: 'Export Audio File', run: () => exportAs('audio', 'save') },
     '-',
     { icon: 'edit', text: 'Rename', run: editTitle },
+    { icon: 'star', text: favNow() ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([libClip()], !favNow()) },
     { icon: 'replace', text: 'Replace original', run: replaceOriginal, cls: 'danger', disabled: !trimmedNow() },
   ], true);
   markMenu('qtmore');
 };
 
+// Favorites: the open clip as the library knows it (a refresh replaces the library's clip objects)
+const libClip = () => (L.data && L.data.clips.find(x => samePathR(x.path, Q.clip.path))) || Q.clip;
+const favNow = () => !!libClip().fav;
+
 // ---------- shortcuts ----------
-const KEYS = [['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead'],
+const KEYS = () => [['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead'],
   ['E', 'Edit / back to Trim'], ['T G S A', 'Edit: text, picture, shape, add audio'], ['V  C', 'Edit: select / razor (cut)'], ['Del', 'Delete the selected effect'], ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], [',  .', 'One frame back / forward'], ['←  →', 'One frame (Shift = 1 second)'],
-  ['J  L', 'Back / forward 10 seconds'], ['Home  End', 'Jump to start / end of the trim'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
+  ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Jump to start / end of the trim'], ['F', 'Full screen (Esc leaves)'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
   ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
 $('qthelp').onclick = e => {
   e.stopPropagation();
-  if ($('qthelpbox')) { $('qthelpbox').remove(); return; }
+  if ($('qthelpbox')) { closeHelp(); return; }
   const b = h('div', 'qt-helpbox'); b.id = 'qthelpbox';
-  for (const [k, d] of KEYS) b.append(h('kbd', '', k), h('span', '', d));
+  for (const [k, d] of KEYS()) b.append(h('kbd', '', k), h('span', '', d));
   $('qt').querySelector('.qt-box').append(b);
+  popIn(b);
 };
-document.addEventListener('pointerdown', e => { const b = $('qthelpbox'); if (b && !b.contains(e.target) && e.target.closest('#qthelp') === null) b.remove(); });
+function closeHelp() { const b = $('qthelpbox'); if (b) { popOut(b); b.remove(); } }
+document.addEventListener('pointerdown', e => { const b = $('qthelpbox'); if (b && !b.contains(e.target) && e.target.closest('#qthelp') === null) closeHelp(); });
 
+const FS_KEYS = [' ', 'arrowleft', 'arrowright', ',', '.', 'j', 'l', 'home', 'end'];
 function onKey(e) {
   if (!Q.visible) return;
   if (document.querySelector('.modal-ov')) return; // a dialog is open
   const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  // Settings is over the editor: Esc closes it, and no key reaches the clip behind it
+  if (settingsOpen()) { if (k === 'escape') { e.preventDefault(); e.stopPropagation(); closeSettings(); } return; }
   // text boxes (times, names) handle their own keys
   if ((e.target.tagName === 'INPUT' && e.target.type !== 'range') || e.target.tagName === 'TEXTAREA') return;
   e.stopPropagation();
+  // full screen: F or Esc leaves; only the playback keys work there
+  if (FS.on) {
+    if (k === 'escape' || (k === 'f' && !ctrl && !e.altKey)) { e.preventDefault(); setFull(false); return; }
+    if (!(ctrl && k === 'w') && (ctrl || e.altKey || !FS_KEYS.includes(k))) { e.preventDefault(); return; }
+    fsWake();
+  }
   if (k === 'escape') {
     e.preventDefault();
     if (!$('ctxmenu').hidden) { hideMenu(); return; }
     if ($('gpicker')) { closeGamePicker(); return; }
-    if ($('qthelpbox')) { $('qthelpbox').remove(); return; }
+    if ($('qthelpbox')) { closeHelp(); return; }
     if (Q.exporting) { T.cancel(); return; }
     FX.onKey(e, 'escape'); // deselects / ends a tool; Esc never leaves the editor
     return;
@@ -1248,6 +1357,7 @@ function onKey(e) {
   // Ctrl+B: the sidebar (and the clip list with it)
   if (ctrl && k === 'b') { e.preventDefault(); toggleSidebar(); return; }
   if (ctrl && k === 'o') { e.preventDefault(); pickFile(); return; }
+  if (ctrl && k === ',') { e.preventDefault(); openSettings(); return; }
   if (e.altKey && (k === 'arrowleft' || k === 'arrowright')) { e.preventDefault(); navInput(k === 'arrowleft' ? -1 : 1, true); return; }
   if (ctrl && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
   if (ctrl && !e.shiftKey && !e.altKey && FX.onCtrl(e, k)) { e.preventDefault(); return; }
@@ -1257,6 +1367,7 @@ function onKey(e) {
   if (ctrl || e.altKey || !Q.dur || Q.exporting) return;
   if (FX.onKey(e, k)) { e.preventDefault(); return; }
   if (k === 'e') { e.preventDefault(); if (Q.level === 'edit') backToTrim(); else setLevel('edit'); return; }
+  if (k === 'f') { e.preventDefault(); setFull(true); return; }
   const frameStep = 1 / Q.fps;
   let handled = true;
   if (k === ' ') toggle();
@@ -1266,8 +1377,8 @@ function onKey(e) {
   else if (k === 'arrowright') { pause(); seekTo(Q.t + (e.shiftKey ? 1 : frameStep)); }
   else if (k === ',') { pause(); seekTo(Q.t - frameStep); }
   else if (k === '.') { pause(); seekTo(Q.t + frameStep); }
-  else if (k === 'j') seekTo(now() - 10);
-  else if (k === 'l') seekTo(now() + 10);
+  else if (k === 'j') seekTo(now() - skipSecs());
+  else if (k === 'l') seekTo(now() + skipSecs());
   else if (k === 'home') seekTo(Q.tin);
   else if (k === 'end') { pause(); seekTo(Q.tout - frameStep); }
   else handled = false;

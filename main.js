@@ -120,14 +120,16 @@ app.whenReady().then(() => setTimeout(() => { if (IS_WIN && !ps) ps = psStart();
 app.on('will-quit', () => {
   // renames waiting for the editor to let go of a clip, then the saved edits (written a moment later otherwise)
   for (const j of [...pendingNames.values()]) { qtFiles.delete(editKey(j.p)); closeFd(j.p); renamePending(j.p); }
-  if (editsTimer) { clearTimeout(editsTimer); try { fs.writeFileSync(editsFile(), JSON.stringify(allEdits())); } catch (e) { /* ignore */ } }
+  for (const f of [...(editsTimer ? [saveEditsNow] : []), ...stores.map(s => s.flush)]) { try { f(); } catch (e) { /* ignore */ } }
   if (ps) { try { ps.child.stdin.end(); ps.child.kill(); } catch (e) { /* ignore */ } }
 });
-const psQuote = s => "'" + String(s).replace(/'/g, "''") + "'";
+// (PowerShell takes curly quotes for plain ones, so those are doubled too)
+const psQuote = s => "'" + String(s).replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&') + "'";
 
 // Put a file on the clipboard the same way Explorer's Ctrl+C does, so Discord can paste it.
 async function copyFileToClipboard(p) {
   const list = Array.isArray(p) ? p : [p];
+  if (QUIET) { quietClip = list[0]; return; }
   if (IS_WIN) {
     const r = await powershell(`Set-Clipboard -LiteralPath ${list.map(psQuote).join(',')}; (Get-Clipboard -Format FileDropList | Select-Object -First 1).FullName`);
     if (!r || !list.some(x => path.resolve(r).toLowerCase() === path.resolve(x).toLowerCase())) throw new Error("Couldn't put the clip on the clipboard.");
@@ -140,6 +142,7 @@ async function copyFileToClipboard(p) {
 // returns the first one that is an existing file.
 async function clipboardPath() {
   const isFile = p => { try { return !!p && fs.statSync(cleanPath(p)).isFile(); } catch (e) { return false; } };
+  if (QUIET) return isFile(quietClip) ? quietClip : null;
   if (IS_WIN) {
     try {
       const buf = await clipboard.readBuffer('FileNameW');
@@ -331,7 +334,14 @@ function setEdit(p, e) {
   const all = allEdits();
   if (e) all[editKey(p)] = { ...e, at: Date.now() }; else delete all[editKey(p)];
   clearTimeout(editsTimer);
-  editsTimer = setTimeout(() => { editsTimer = null; try { fs.writeFileSync(editsFile(), JSON.stringify(all)); } catch (err) { /* ignore */ } }, 300);
+  editsTimer = setTimeout(() => { try { saveEditsNow(); } catch (err) { /* ignore */ } }, 300);
+}
+function saveEditsNow() { clearTimeout(editsTimer); editsTimer = null; writeWhole(editsFile(), JSON.stringify(allEdits())); }
+// Written beside the old file and then put in its place: a crash or a full disk halfway never leaves half a file
+function writeWhole(f, text) {
+  const tmp = f + '.new';
+  fs.writeFileSync(tmp, text);
+  try { fs.renameSync(tmp, f); } catch (e) { fs.writeFileSync(f, text); fs.rmSync(tmp, { force: true }); }
 }
 const qtFiles = new Set(); // clips open in the overlay; their bytes can be read by the player
 
@@ -447,17 +457,24 @@ function sourcesFor(info, audio) {
 // ---------- names (only inside the app; files are never renamed) ----------
 // Tied to the clip itself rather than its path, so a name survives the file being moved or renamed:
 // Discord clips by when they were made and who saved them, others by size and modified time.
+const stores = [];
 const jsonStore = file => {
   let data = null, timer = null;
   const f = () => path.join(app.getPath('userData'), file);
   const all = () => { if (!data) { try { data = JSON.parse(fs.readFileSync(f(), 'utf8')) || {}; } catch (e) { data = {}; } } return data; };
-  const save = () => { clearTimeout(timer); timer = setTimeout(() => { try { fs.writeFileSync(f(), JSON.stringify(data)); } catch (e) { /* ignore */ } }, 200); };
-  return { all, save };
+  const write = () => { clearTimeout(timer); timer = null; writeWhole(f(), JSON.stringify(data)); };
+  const save = () => { clearTimeout(timer); timer = setTimeout(() => { try { write(); } catch (e) { /* ignore */ } }, 200); };
+  // what's waiting to be saved, saved now (throws when it can't be)
+  const store = { all, save, flush: () => { if (timer) write(); } };
+  stores.push(store);
+  return store;
 };
 const names = jsonStore('names.json'), people = jsonStore('people.json');
 // what a clip was before Backstage renamed its file (type, recorder, date, game: things read from
 // the old name, like NVIDIA's ".DVR"), keyed like names.json
 const kept = jsonStore('kept.json');
+// starred clips (Favorites on Home), keyed like names.json so a star follows the clip through renames
+const favs = jsonStore('favorites.json');
 const allPeople = () => people.all();
 // A clip's key for names.json and kept.json: Discord's info, else Encore's encore_id (0.9.36+; follows the
 // clip through renames, moves and Replace original), else its size and date
@@ -474,7 +491,7 @@ const cleanTitle = t => String(t || '').replace(/[\x00-\x1f]/g, '').replace(/\s+
 
 // ---------- making files ----------
 // file names for what's made: the clip's name if it has one, else the original's name + "_trim"
-const outName = (src, title) => (title ? safeName(title) : path.basename(src, path.extname(src)).replace(/_trim\d*$/, '') + '_trim');
+const outName = (src, title) => (title ? fileNameFor(title) || safeName(title) : path.basename(src, path.extname(src)).replace(/_trim\d*$/, '') + '_trim');
 // a fresh folder in temp for one file (clipboard copies keep a plain name that way)
 function tempDir(tag) {
   const d = path.join(copyDir(), `${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
@@ -587,6 +604,7 @@ function zoomExpr(zooms, off) {
   return { z: `1/(1-(${sum(b => `1-${b.w}`)}))`, x: `(${sum(b => b.x)})*iw`, y: `(${sum(b => b.y)})*ih` };
 }
 const even = n => Math.max(2, Math.floor(n / 2) * 2);
+const sizeName = b => b >= 1073741824 ? `${+(b / 1073741824).toFixed(2)} GB` : `${Math.round(b / 1048576)} MB`;
 async function fxMake({ src, info, start, length, list, fx, target, out, progress, job, audioOnly, mark = ['-movflags', '+faststart'], speed = 1 }) {
   fx = fx || { crop: null, layers: [], sounds: [], vpts: {}, fades: {}, cuts: {}, speeds: [] };
   const cuts = fx.cuts || {};
@@ -615,9 +633,13 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   // target size: the bitrate that fits, and a smaller picture when that's too few bits for it
   let vk = Math.round(Math.max(2000, sourceKbps(info) * (cw * ch) / (W * H))), ow = cw, oh = ch, ofps = fps;
   const hasAudio = list.length || fx.sounds.length;
+  let sized = false; // encoding to a bitrate that fits the target (else the normal quality settings)
   if (target && !audioOnly) {
-    vk = Math.floor(target * 8 / 1000 / outLen * 0.93 - (hasAudio ? 160 : 0));
-    if (vk < 150) throw new Error(`It's too long to fit in ${Math.round(target / 1048576)} MB. Trim it shorter first.`);
+    const fit = Math.floor(target * 8 / 1000 / outLen * 0.93 - (hasAudio ? 160 : 0));
+    if (fit < 150) throw new Error(`It's too long to fit in ${sizeName(target)}. Trim it shorter first.`);
+    // a big limit (Nitro's 1 GB) that a normal export already fits: the normal export, checked after
+    sized = fit < vk;
+    vk = Math.min(vk, fit);
     const bpp = () => vk * 1000 / (ow * oh * ofps);
     for (const hh of [1080, 720, 480]) if (bpp() < 0.05 && oh > hh) { ow = even(cw * hh / ch); oh = hh; }
     if (bpp() < 0.05 && ofps > 60) ofps = 60;
@@ -718,7 +740,7 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   if (audioOnly && !alabel) throw new Error('All the audio is muted, so there is nothing to export.');
   const enc = audioOnly ? null : await pickEncoder();
   const vargs = (e, k) => {
-    if (!target) return e.args(k);
+    if (!sized) return e.args(k);
     if (e.name === 'libx264') return ['-c:v', 'libx264', '-preset', 'veryfast', '-b:v', `${k}k`, '-maxrate', `${k}k`, '-bufsize', `${k * 2}k`, '-pix_fmt', 'yuv420p'];
     const a = e.args(k), i = a.indexOf('-maxrate');
     if (i >= 0) a[i + 1] = `${k}k`;
@@ -741,8 +763,9 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   if (r.ok && target) {
     try {
       if (fs.statSync(out).size > target) {
+        sized = true;
         r = await runFfmpeg(build(enc, Math.floor(vk * 0.85)), outLen, progress, job);
-        if (r.ok && fs.statSync(out).size > target) r = { ok: false, err: [`It came out over ${Math.round(target / 1048576)} MB. Try a shorter trim.`] };
+        if (r.ok && fs.statSync(out).size > target) r = { ok: false, err: [`It came out over ${sizeName(target)}. Try a shorter trim.`] };
       }
     } catch (e) { /* keep r */ }
   }
@@ -919,12 +942,12 @@ async function namedOriginal(src, title) {
   try {
     fs.mkdirSync(dir, { recursive: true });
     if (IS_WIN) execFile('attrib', ['+h', path.dirname(dir)], { windowsHide: true }, () => {});
-    const out = path.join(dir, safeName(title) + ext);
+    const out = path.join(dir, outName(src, title) + ext);
     fs.linkSync(src, out);
     return out;
   } catch (e) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) { /* ignore */ }
-    const out = path.join(tempDir('named'), safeName(title) + ext);
+    const out = path.join(tempDir('named'), outName(src, title) + ext);
     await fs.promises.copyFile(src, out);
     return out;
   }
@@ -964,6 +987,18 @@ async function qtExport(o) {
     if (dest === 'clipboard') await copyFileToClipboard(out);
     return { out, size: fs.statSync(out).size, seconds: Math.round((Date.now() - t0) / 100) / 10 };
   }
+  // Copy under the Discord limit: the plain copy when it already fits (same quality, made at once). Only
+  // tried when it's cheap to make (no effects or speed: the original or a smart cut) and likely fits.
+  const pj = !audioOnly && target && (dest === 'clipboard' || dest === 'temp') ? await savedJob(src, o) : null;
+  if (pj && (pj.untouched || (!pj.fx && pj.speed === 1)) && fs.statSync(src).size * (pj.end - pj.start) / (pj.info.duration || 1) <= target) {
+    const { out } = await fileFor(src, o);
+    const size = fs.statSync(out).size;
+    if (size <= target) {
+      state.outputs.add(out);
+      if (dest === 'clipboard') await copyFileToClipboard(out);
+      return { out, size, fits: true, seconds: Math.round((Date.now() - t0) / 100) / 10 };
+    }
+  }
   const j = await savedJob(src, o);
   const { info, start, end, sources: list, title, fx, speed } = j;
   if (!(end > start)) throw new Error('Invalid start/end.');
@@ -995,6 +1030,17 @@ async function qtExport(o) {
 // ---------- replace the original with the trimmed clip ----------
 // Only the length changes: every audio track, Discord's clip info (game, people) and the dates stay,
 // so the clip keeps its place in the library and its audio can still be changed later.
+// The new file takes the original's place. Windows refuses while anything still has the original open (an ffmpeg
+// that was just stopped, the library reading it, an antivirus), so it's tried again for a few seconds.
+async function swapIn(tmp, src) {
+  for (const end = Date.now() + 8000; ;) {
+    closeFd(src);
+    try { fs.renameSync(tmp, src); return; } catch (e) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || Date.now() > end) throw e;
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+}
 async function qtReplace(o) {
   const src = o.path;
   if (!allowed(src) || !fs.existsSync(src)) throw new Error("That clip isn't there anymore.");
@@ -1014,9 +1060,8 @@ async function qtReplace(o) {
   try {
     // Discord's clip info goes back on the end, with the new length
     if (box) fs.appendFileSync(tmp, discordBoxWithLength(box, Math.round((end - start) * 1000)));
-    closeFd(src);
     dropPrepared(src);
-    fs.renameSync(tmp, src);
+    await swapIn(tmp, src);
   } catch (e) { fs.rmSync(tmp, { force: true }); throw new Error("Couldn't replace the original: " + e.message); }
   // the dates go back to the original's (Windows' created date too)
   try { fs.utimesSync(src, st.atime, st.mtime); } catch (e) { /* ignore */ }
@@ -1027,6 +1072,8 @@ async function qtReplace(o) {
   if (all[oldKey] && newKey !== oldKey) { all[newKey] = all[oldKey]; delete all[oldKey]; names.save(); }
   const ka = kept.all();
   if (ka[oldKey] && newKey !== oldKey) { ka[newKey] = ka[oldKey]; delete ka[oldKey]; kept.save(); }
+  const fa = favs.all();
+  if (fa[oldKey] && newKey !== oldKey) { fa[newKey] = fa[oldKey]; delete fa[oldKey]; favs.save(); }
   const ed = editFor(src), newDur = (await ffInfo(src)).duration || end - start;
   // (and the speed: Replace original only shortens the file)
   const keepAudio = ed && ed.audio && Object.keys(ed.audio).length, keepSpeed = ed && cleanSpeed(ed.speed) !== 1;
@@ -1037,11 +1084,14 @@ async function qtReplace(o) {
   return { size: nst.size, duration: newDur, smart: !!r.smart, path: to, name: path.basename(to), url: pathToFileURL(to).href };
 }
 
-// ---------- the file takes the clip's name (Settings > File names, off by default) ----------
+// ---------- the file takes the clip's name (Settings > File names, on by default) ----------
 // What the old name told Backstage (NVIDIA's ".DVR", the date in NVIDIA's and Encore's names, the game in
 // Discord's) is kept first (kept.json), and the saved edit and thumbnail follow the file. A clip open in
 // the editor is renamed once the editor lets go of it (switching clips, closing it, quitting).
-const renameFiles = () => readSettings().renameFiles === true;
+const renameFiles = () => readSettings().renameFiles !== false && !DRY;
+// The test build has the real clips but a throwaway copy of the settings (tools/run-test-copy.ps1): a file it
+// renamed would lose its trim, date and kind in the real app. So it only says what it would do.
+const DRY = !app.isPackaged && !process.env.BACKSTAGE_LIBRARY;
 const pendingNames = new Map(); // editKey(path) -> { p, title }
 async function keepFacts(p) {
   const st = fs.statSync(p), { e } = await fileFacts(p, path.basename(p), st);
@@ -1052,10 +1102,13 @@ async function keepFacts(p) {
   all[key] = { kind: f.kind, type: f.type, origin: f.origin, date: Math.round(f.date), ...(f.fromName ? { game: f.rawGame } : {}) };
   kept.save();
 }
+// the file name a clip's name gives (without the extension), or '' when nothing of it can be in a file name
+const fileNameFor = title => plainName(plainName(title).replace(/\.(mp4|mkv|mov|webm|m4v)$/i, ''));
+// the file already has that name ("name", or "name (2)" when "name" was taken)
+const hasName = (p, t) => { const b = path.basename(p, path.extname(p)); return b === t || (b.startsWith(t + ' (') && /^ \(\d+\)$/.test(b.slice(t.length))); };
 function targetName(p, title) {
-  const t = safeName(title).replace(/\.(mp4|mkv|mov|webm|m4v)$/i, '');
-  const ext = path.extname(p), dir = path.dirname(p);
-  if (!cleanTitle(title) || path.basename(p, ext) === t) return null;
+  const t = fileNameFor(title), ext = path.extname(p), dir = path.dirname(p);
+  if (!t || hasName(p, t)) return null;
   const to = path.join(dir, t + ext);
   return fs.existsSync(to) && !samePath(to, p) ? freeName(dir, t, ext) : to;
 }
@@ -1063,16 +1116,24 @@ function moveNow(p, to) {
   closeFd(p);
   dropPrepared(p);
   fs.renameSync(p, to);
-  const all = allEdits(), ek = editKey(p);
-  if (all[ek]) { setEdit(to, all[ek]); setEdit(p, null); }
+  return followFile(p, to);
+}
+// everything saved under a file's path goes on under its new one
+function followFile(p, to) {
+  const ek = editKey(p), tk = editKey(to);
+  if (ek !== tk) { // (else only capitals changed: paths are kept without them)
+    const all = allEdits(), sil = silence.all();
+    if (all[ek]) { all[tk] = all[ek]; delete all[ek]; saveEditsNow(); }
+    if (sil[ek]) { sil[tk] = sil[ek]; delete sil[ek]; silence.save(); }
+  }
   // the thumbnail too (same size and date, new path)
   try {
     const st = fs.statSync(to), idx = loadIndex(), a = thumbKey(p, st), b = thumbKey(to, st);
-    if (idx[a]) { idx[b] = idx[a]; delete idx[a]; saveIndexSoon(); }
+    if (a !== b && idx[a]) { idx[b] = idx[a]; delete idx[a]; saveIndexSoon(); }
     const jpg = path.join(thumbDir(), a + '.jpg');
-    if (fs.existsSync(jpg)) fs.renameSync(jpg, path.join(thumbDir(), b + '.jpg'));
+    if (a !== b && fs.existsSync(jpg)) fs.renameSync(jpg, path.join(thumbDir(), b + '.jpg'));
   } catch (e) { /* made again */ }
-  if (opened.has(ek)) { opened.delete(ek); opened.add(editKey(to)); }
+  if (opened.has(ek)) { opened.delete(ek); opened.add(tk); }
   return to;
 }
 async function renameFile(p, title) {
@@ -1091,6 +1152,175 @@ function renamePending(p) {
     if (to && fs.existsSync(j.p)) { moveNow(j.p, to); if (win && !win.isDestroyed()) win.webContents.send('clip-moved', { from: j.p, to, name: path.basename(to), url: pathToFileURL(to).href }); }
   } catch (e) { log('rename failed: ' + e.message); }
 }
+
+// ---------- files that don't have their clip's name yet ----------
+// Names given while files kept theirs: one question after the update (and Settings > File names) renames those
+// files to match. Every rename is written to renames.log before it happens, so it can be finished after a crash
+// and put back. Nothing is ever overwritten, files in use are left alone, and the first real problem stops it.
+const renameLog = () => path.join(app.getPath('userData'), 'renames.log');
+function logRename(e) {
+  const fd = fs.openSync(renameLog(), 'a');
+  // (starts on a new line: the one before may have been cut short by a crash)
+  try { fs.writeSync(fd, '\n' + JSON.stringify(e) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+// every rename in the log, oldest first: state 'plan' (about to), 'done', 'failed', 'undo' (about to go back), 'undone'
+function readRenames() {
+  const by = new Map();
+  let text = '';
+  try { text = fs.readFileSync(renameLog(), 'utf8'); } catch (e) { return []; }
+  for (const l of text.split('\n')) {
+    let e;
+    try { e = JSON.parse(l); } catch (err) { continue; }
+    if (!e || !e.id) continue;
+    if (e.state === 'plan' && e.from && e.to) by.set(e.id, e); else if (by.has(e.id)) by.get(e.id).state = e.state;
+  }
+  return [...by.values()];
+}
+// exactly this name (existsSync doesn't tell "Clip.mp4" from "clip.mp4")
+const onDisk = p => { try { return fs.readdirSync(path.dirname(p)).includes(path.basename(p)); } catch (e) { return false; } };
+const sameFile = (st, e) => st.size === e.size && Math.round(st.mtimeMs) === e.mtime;
+const stamp = p => { const st = fs.statSync(p); return { size: st.size, mtime: Math.round(st.mtimeMs) }; };
+// Renames a file only if the new name is free, in one step: Node's rename replaces a file that's in the way, the
+// one behind .NET's File.Move doesn't. What counts is what's on the disk afterwards.
+async function moveFile(from, to) {
+  const was = stamp(from);
+  let why = null;
+  if (IS_WIN) why = await powershell(`try { [IO.File]::Move(${psQuote(from)}, ${psQuote(to)}); 'OK' } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; '{0:x8} {1}' -f $e.HResult, $e.Message }`);
+  else { try { fs.linkSync(from, to); fs.unlinkSync(from); } catch (e) { why = e.message; } }
+  if (onDisk(to) && !onDisk(from) && sameFile(fs.statSync(to), was)) return;
+  const err = new Error(!why || why === 'OK' ? "Windows didn't rename it." : String(why).replace(/^[0-9a-f]{8} /, '').split(/\r?\n/)[0]);
+  if (/^800700(20|21)/.test(why || '')) err.inUse = true; // another program has it open
+  if (/^800700(50|b7)/i.test(why || '')) err.taken = true; // that name was taken just now
+  throw err;
+}
+// A crash between a rename and its "done": the file has its new name, so what was saved under the old one follows
+function finishRenames() {
+  for (const e of readRenames()) {
+    if (e.state !== 'plan' && e.state !== 'undo') continue;
+    const [a, b] = e.state === 'plan' ? [e.from, e.to] : [e.to, e.from];
+    try {
+      const moved = onDisk(b) && !onDisk(a) && sameFile(fs.statSync(b), e);
+      if (moved) followFile(a, b);
+      logRename({ id: e.id, state: e.state === 'plan' ? (moved ? 'done' : 'failed') : (moved ? 'undone' : 'done') });
+    } catch (err) { log('rename check failed: ' + err.message); }
+  }
+}
+// what would be renamed, and what is left alone and why
+async function renamePlan() {
+  const list = [], left = [];
+  if (!Object.keys(names.all()).length) return { list, left, missing: false };
+  const lib = await scanNow(), seen = new Set(), groups = new Map(), taken = new Set();
+  for (const c of lib.clips) {
+    if (!c.title || seen.has(editKey(c.path))) continue;
+    seen.add(editKey(c.path));
+    try {
+      const st = fs.statSync(c.path), { e } = await fileFacts(c.path, c.name, st), key = nameKey(st, e.meta, e.tags);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
+    } catch (e) { /* gone since the scan */ }
+  }
+  for (const same of groups.values()) for (const c of same) {
+    const t = fileNameFor(c.title), ext = path.extname(c.path), dir = path.dirname(c.path);
+    if (t && hasName(c.path, t)) continue;
+    const no = why => left.push({ path: c.path, name: c.name, title: c.title, why });
+    if (!t) { no('its name has nothing a file name can have'); continue; }
+    if (same.length > 1) { no("there's a copy of it, and both have this name"); continue; } // which one was named isn't known
+    let to = path.join(dir, t + ext);
+    for (let n = 2; (fs.existsSync(to) && !samePath(to, c.path)) || taken.has(editKey(to)); n++) to = path.join(dir, `${t} (${n})${ext}`);
+    if (to.length > 250) { no('the new path would be too long for Windows'); continue; }
+    taken.add(editKey(to));
+    list.push({ from: c.path, to, name: c.name, toName: path.basename(to), title: c.title });
+  }
+  return { list, left, missing: lib.folders.some(f => f.missing) };
+}
+let renaming = null; // one batch at a time
+const oneBatch = fn => { if (renaming) throw new Error('Files are being renamed already.'); return renaming = fn().finally(() => { renaming = null; }); };
+// ours and others' (a thumbnail being made, a player, a recorder): a moment to finish, then it counts as in use
+async function letGo(p) {
+  closeFd(p);
+  dropPrepared(p);
+  for (let n = 0; openElsewhere(p); n++) { if (n === 10) return false; await new Promise(r => setTimeout(r, 300)); }
+  return true;
+}
+const tellMoved = (from, to) => { if (win && !win.isDestroyed()) win.webContents.send('clip-moved', { from, to, name: path.basename(to), url: pathToFileURL(to).href }); };
+async function renameToNames(froms) {
+  const plan = await renamePlan(), want = new Set((froms || []).map(editKey));
+  const todo = plan.list.filter(x => want.has(editKey(x.from)));
+  if (DRY) return { done: 0, dry: todo.length, left: [], stopped: null };
+  const batch = Date.now(), left = [];
+  let done = 0, stopped = null;
+  for (const [i, x] of todo.entries()) {
+    const no = why => left.push({ name: x.name, why });
+    const id = `${batch}-${i}`;
+    let planned = false;
+    try {
+      if (!fs.existsSync(x.from)) { no("it isn't there any more"); continue; }
+      if (qtFiles.has(editKey(x.from))) { no("it's open in the editor"); continue; }
+      if (!(await letGo(x.from))) { no("it's open in another program"); continue; }
+      // what its old name told Backstage is saved first
+      await keepFacts(x.from);
+      kept.flush();
+      const ext = path.extname(x.to);
+      for (let n = 0, to = x.to; ; n++) {
+        if (fs.existsSync(to) && !samePath(to, x.from)) to = freeName(path.dirname(x.to), fileNameFor(x.title), ext);
+        if (qtFiles.has(editKey(x.from))) { no("it's open in the editor"); break; }
+        planned = false;
+        logRename({ id: `${id}.${n}`, state: 'plan', at: Date.now(), from: x.from, to, ...stamp(x.from) });
+        planned = `${id}.${n}`;
+        try { await moveFile(x.from, to); } catch (e) {
+          if (onDisk(x.from)) { logRename({ id: planned, state: 'failed' }); planned = false; }
+          if (e.taken && n < 3) continue;
+          if (e.inUse) { no("it's open in another program"); break; }
+          throw e;
+        }
+        followFile(x.from, to);
+        silence.flush();
+        logRename({ id: planned, state: 'done' });
+        done++;
+        tellMoved(x.from, to);
+        break;
+      }
+    } catch (e) {
+      log('renaming to the given names stopped: ' + e.message);
+      stopped = { name: x.name, why: e.message, rest: todo.length - i - 1 };
+      break;
+    }
+  }
+  return { done, left, stopped };
+}
+const canGoBack = () => readRenames().filter(e => e.state === 'done' && fs.existsSync(e.to));
+async function renameBack() {
+  const todo = canGoBack().reverse(), left = [];
+  if (DRY) return { done: 0, dry: todo.length, left, stopped: null };
+  let done = 0, stopped = null;
+  for (const [i, e] of todo.entries()) {
+    const name = path.basename(e.to), no = why => left.push({ name, why });
+    try {
+      if (Math.round(fs.statSync(e.to).mtimeMs) !== e.mtime) { no('it changed since'); continue; }
+      if (fs.existsSync(e.from) && !samePath(e.from, e.to)) { no('another file has its old name now'); continue; }
+      if (qtFiles.has(editKey(e.to))) { no("it's open in the editor"); continue; }
+      if (!(await letGo(e.to))) { no("it's open in another program"); continue; }
+      logRename({ id: e.id, state: 'undo' });
+      try { await moveFile(e.to, e.from); } catch (err) {
+        if (onDisk(e.to)) logRename({ id: e.id, state: 'done' });
+        if (err.inUse) { no("it's open in another program"); continue; }
+        throw err;
+      }
+      followFile(e.to, e.from);
+      silence.flush();
+      logRename({ id: e.id, state: 'undone' });
+      done++;
+      tellMoved(e.to, e.from);
+    } catch (err) {
+      log('putting names back stopped: ' + err.message);
+      stopped = { name, why: err.message, rest: todo.length - i - 1 };
+      break;
+    }
+  }
+  return { done, left, stopped };
+}
+app.whenReady().then(finishRenames);
+
 // Discord's "uuid" box at the end of the clip: its bytes and where the JSON sits in it
 async function readDiscordBox(p, size) {
   let fh;
@@ -1168,37 +1398,42 @@ function encoreFolder() {
 }
 
 // Discord keeps its clip folder setting in its own database, but its clip logs say where each
-// clip was saved, so take the folder of the most recent one.
-let discordRoot;
-function discordFolder() {
-  if (discordRoot !== undefined) return discordRoot;
-  discordRoot = null;
-  const found = [];
-  for (const flavor of ['discord', 'discordptb', 'discordcanary']) {
-    const dir = path.join(app.getPath('appData'), flavor, 'logs');
-    let names = [];
-    try { names = fs.readdirSync(dir).filter(n => /clips/i.test(n)); } catch (e) { continue; }
-    for (const n of names) {
-      try {
-        const full = path.join(dir, n), st = fs.statSync(full);
-        const fd = fs.openSync(full, 'r'), len = Math.min(st.size, 2 << 20), b = Buffer.alloc(len);
-        fs.readSync(fd, b, 0, len, st.size - len); fs.closeSync(fd);
-        const re = /(?:save clip:|metadata box to)\s+(.+?\.mp4)/g;
-        let m, last = null;
-        while ((m = re.exec(b.toString('utf8')))) last = m[1];
-        if (last) found.push({ t: st.mtimeMs, dir: path.dirname(last.trim()) });
-      } catch (e) { /* ignore */ }
+// clip was saved, so take the folder of the most recent one. Phoenix (Discord's new app, Dec 2026) has
+// its own logs and can save somewhere else, so both folders count: { old, phoenix }, null when not found.
+let discordRoots;
+function discordFolders() {
+  if (discordRoots) return discordRoots;
+  const local = process.env.LOCALAPPDATA || '';
+  const newest = (dirs, re) => {
+    const found = [];
+    for (const dir of dirs) {
+      let names = [];
+      try { names = fs.readdirSync(dir).filter(n => /clips/i.test(n)); } catch (e) { continue; }
+      for (const n of names) {
+        try {
+          const full = path.join(dir, n), st = fs.statSync(full);
+          const fd = fs.openSync(full, 'r'), len = Math.min(st.size, 2 << 20), b = Buffer.alloc(len);
+          fs.readSync(fd, b, 0, len, st.size - len); fs.closeSync(fd);
+          let m, last = null;
+          re.lastIndex = 0;
+          while ((m = re.exec(b.toString('utf8')))) last = m[1];
+          if (last) found.push({ t: st.mtimeMs, dir: path.dirname(last.trim()) });
+        } catch (e) { /* ignore */ }
+      }
     }
-  }
-  found.sort((a, b) => b.t - a.t);
-  const hit = found.find(f => isDir(f.dir));
-  if (hit) discordRoot = hit.dir;
-  return discordRoot;
+    const hit = found.sort((a, b) => b.t - a.t).find(f => isDir(f.dir));
+    return hit ? hit.dir : null;
+  };
+  const old = newest(['discord', 'discordptb', 'discordcanary'].map(f => path.join(app.getPath('appData'), f, 'logs')), /(?:save clip:|metadata box to)\s+(.+?\.mp4)/g);
+  let phoenix = local ? newest(['Discord', 'DiscordPTB', 'DiscordCanary'].map(f => path.join(local, f, 'phoenix', 'logs')), /save complete:\s+(.+?\.mp4)/g) : null;
+  if (phoenix && old && samePath(phoenix, old)) phoenix = null;
+  discordRoots = { old, phoenix };
+  return discordRoots;
 }
 
 // ---------- where exports go ----------
 // Next to the clip they come from (Nov 4, 2026; his call), so a clip and its edited copy sit together
-// wherever you browse. Tests send them to their own folder (BACKSTAGE_EXPORTS) so fixtures stay clean.
+// wherever you browse, unless Settings > Exports names one folder for all of them (exportTo). Tests send them to their own folder (BACKSTAGE_EXPORTS) so fixtures stay clean.
 // Before 1.49.0 they went into one folder of their own (next to NVIDIA's folder, named after the app,
 // one subfolder per game): that folder stays in the library while it exists, as "Old exports".
 async function oldExportsDir() {
@@ -1209,13 +1444,26 @@ async function oldExportsDir() {
   for (const n of [APP_NAME, ...OLD_NAMES]) if (isDir(path.join(base, safeName(n)))) return path.join(base, safeName(n));
   return null;
 }
-const safeName = n => String(n || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/\s+/g, ' ').replace(/[. ]+$/, '').trim().slice(0, 80) || 'Other';
+// A name as a file name Windows takes: none of its forbidden characters, at most 80 characters (never half an
+// emoji), no dot or space at the end, not one of its reserved names ("con", "nul.txt"). '' when nothing is left.
+function plainName(n) {
+  const s = [...String(n || '').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '').replace(/\p{Cs}/gu, '').replace(/\s+/g, ' ').trim()].slice(0, 80).join('').replace(/[. ]+$/, '');
+  return /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(\..*)?$/i.test(s) ? '_' + s : s;
+}
+const safeName = n => plainName(n) || 'Other';
 const hasFiles = d => { try { return !!d && fs.readdirSync(d).length > 0; } catch (e) { return false; } };
+// the one folder for exports, or null (next to the clip). Not "exportDir": that's the old folder's key.
+const exportTo = () => { const p = readSettings().exportTo; return typeof p === 'string' && p ? p : null; };
 function exportFolder(src) {
-  const dir = process.env.BACKSTAGE_EXPORTS || path.dirname(src);
-  fs.mkdirSync(dir, { recursive: true });
+  const one = process.env.BACKSTAGE_EXPORTS ? null : exportTo();
+  const dir = process.env.BACKSTAGE_EXPORTS || one || path.dirname(src);
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {
+    if (!one) throw e;
+    throw new Error(`Your exports folder can't be used right now (${one}). Connect its drive, or choose another in Settings > Exports.`);
+  }
   return dir;
 }
+const isInside = (root, p) => { const rel = path.relative(root, p); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
 
 async function libFolders() {
   if (process.env.BACKSTAGE_LIBRARY) {
@@ -1224,8 +1472,8 @@ async function libFolders() {
     if (hasFiles(ex)) l.push({ path: ex, kind: 'trimmed' });
     return l;
   }
-  const nv = await nvidiaFolder(), dc = discordFolder(), enc = encoreFolder(), ex = await oldExportsDir();
-  const kindOf = p => (nv && samePath(p, nv) ? 'nvidia' : dc && samePath(p, dc) ? 'discord' : enc && samePath(p, enc) ? 'encore' : 'folder');
+  const nv = await nvidiaFolder(), { old: dc, phoenix } = discordFolders(), enc = encoreFolder(), ex = await oldExportsDir();
+  const kindOf = p => (nv && samePath(p, nv) ? 'nvidia' : [dc, phoenix].some(d => d && samePath(p, d)) ? 'discord' : enc && samePath(p, enc) ? 'encore' : 'folder');
   const s = readSettings();
   // a saved folder list has never seen Encore: add it once (taking it out later sticks)
   if (enc && !(s.encoreSeen && samePath(s.encoreSeen, enc))) {
@@ -1233,14 +1481,21 @@ async function libFolders() {
     s.encoreSeen = enc;
     writeSettings(s);
   }
-  const list = (Array.isArray(s.folders) ? s.folders : [nv, dc, enc].filter(Boolean)).filter(p => typeof p === 'string' && !(ex && samePath(p, ex)));
+  // the same for the folder Phoenix saves to
+  if (phoenix && !(s.phoenixSeen && samePath(s.phoenixSeen, phoenix))) {
+    if (Array.isArray(s.folders) && !s.folders.some(p => samePath(p, phoenix))) s.folders = [...s.folders, phoenix];
+    s.phoenixSeen = phoenix;
+    writeSettings(s);
+  }
+  const list = (Array.isArray(s.folders) ? s.folders : [nv, dc, phoenix, enc].filter(Boolean)).filter(p => typeof p === 'string' && !(ex && samePath(p, ex)));
   const out = list.map(p => ({ path: p, kind: kindOf(p), missing: !isDir(p) }));
   // the old exports folder stays in the library while it's there (Remove takes it out for good)
   if (hasFiles(ex) && !s.oldExportsOff) out.push({ path: ex, kind: 'trimmed' });
   return out;
 }
 async function detectedFolders() {
-  return [await nvidiaFolder(), discordFolder(), encoreFolder()].filter(Boolean);
+  const { old, phoenix } = discordFolders();
+  return [await nvidiaFolder(), old, phoenix, encoreFolder()].filter(Boolean);
 }
 
 // Some Discord clips store names with the bytes of "®", "™" etc. read the wrong way
@@ -1495,7 +1750,9 @@ function clipFacts(name, st, e, folder, source) {
   // Encore's program name groups the clip with the same game from other recorders (Discord's list has
   // each game's programs); not for a Backstage export that was given its own game
   const exe = !tags.backstage_game && !(k && k.game) && tags.encore_game_exe ? tags.encore_game_exe : '';
-  return { date, game, rawGame, exe, fromName: !(meta && meta.app) && !named && (folder === null || folder === undefined) && !!dn, ...c, origin };
+  // (a kept game came from the old file name: it still counts as that, so a cut-short one still finds its full name)
+  const ofName = k && k.game ? !tags.backstage_game && !tags.encore_game : !named && (folder === null || folder === undefined) && !!dn;
+  return { date, game, rawGame, exe, fromName: !(meta && meta.app) && ofName, ...c, origin };
 }
 const SOURCES = new Set(['discord', 'nvidia', 'encore']);
 
@@ -1521,7 +1778,7 @@ async function scanFolder(root, kind, out, progress) {
         path: full, root, url: pathToFileURL(full).href, name: d.name, sub, date: f.date, size: st.size, mtime: Math.round(st.mtimeMs),
         source: kind, kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, gameName: f.game, rawGame: f.rawGame, exe: f.exe, fromName: f.fromName,
         duration: e.error ? null : (e.duration || null), users: meta ? meta.users : [], edit: editFor(full),
-        title: names.all()[nameKey(st, meta, e.tags)] || null,
+        title: names.all()[nameKey(st, meta, e.tags)] || null, fav: !!favs.all()[nameKey(st, meta, e.tags)],
       });
     }
   };
@@ -1748,11 +2005,7 @@ function watchFolders(list) {
 }
 function inLibrary(p) {
   if (typeof p !== 'string') return false;
-  for (const root of watchers.keys()) {
-    const rel = path.relative(root, p);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return true;
-  }
-  return false;
+  return [...watchers.keys()].some(root => isInside(root, p));
 }
 async function setFolders(list) {
   const s = readSettings();
@@ -2056,10 +2309,44 @@ ipcMain.handle('clip-rename', wrap(async (_e, p, title) => {
   if (t && renameFiles() && targetName(p, t)) {
     await keepFacts(p);
     if (qtFiles.has(editKey(p))) { pendingNames.set(editKey(p), { p, title: t }); return { title: t, pending: true }; }
-    const to = targetName(p, t);
-    if (to) { moveNow(p, to); return { title: t, path: to, name: path.basename(to), url: pathToFileURL(to).href }; }
+    closeFd(p);
+    for (let n = 0; ; n++) {
+      const to = targetName(p, t);
+      if (!to) break;
+      try { await moveFile(p, to); } catch (err) {
+        // (in use: perhaps only by a thumbnail being made, so it gets a second)
+        if ((err.inUse || err.taken) && n < 4) { await new Promise(r => setTimeout(r, 250)); continue; }
+        return { title: t, kept: err.inUse ? "it's open in another program" : err.message };
+      }
+      followFile(p, to);
+      return { title: t, path: to, name: path.basename(to), url: pathToFileURL(to).href };
+    }
   }
   return { title: t || null };
+}));
+// ask: the one-time question is due (never again once answered, or once there was nothing to ask)
+ipcMain.handle('names-plan', wrap(async () => {
+  const s = readSettings(), r = await renamePlan();
+  const due = !s.renameAsked && s.renameFiles !== false;
+  if (due && !r.list.length && !r.missing) writeSettings({ ...readSettings(), renameAsked: true });
+  return { ...r, ask: due && r.list.length > 0, back: canGoBack().length };
+}));
+ipcMain.handle('names-answered', wrap(() => { writeSettings({ ...readSettings(), renameAsked: true }); return {}; }));
+ipcMain.handle('names-apply', wrap((_e, froms) => oneBatch(() => renameToNames(froms))));
+ipcMain.handle('names-back', wrap(() => oneBatch(renameBack)));
+// Favorites: star or unstar clips (paths); returns the paths that changed
+ipcMain.handle('clip-fav', wrap(async (_e, paths, on) => {
+  const all = favs.all(), done = [];
+  for (const p of [].concat(paths || [])) {
+    if (!allowed(p) || !fs.existsSync(p)) continue;
+    const st = fs.statSync(p);
+    const { e } = await fileFacts(p, path.basename(p), st);
+    const key = nameKey(st, e.meta, e.tags);
+    if (on) all[key] = Date.now(); else delete all[key];
+    done.push(p);
+  }
+  favs.save();
+  return { paths: done, fav: !!on };
 }));
 ipcMain.handle('person-name', wrap(async (_e, id, name) => {
   if (!/^\d{5,25}$/.test(String(id))) throw new Error('Unknown person.');
@@ -2112,7 +2399,7 @@ ipcMain.handle('cancel', wrap(async () => {
 }));
 ipcMain.handle('reveal', wrap(async (_e, p) => {
   if (!state.outputs.has(p) && !allowed(p)) throw new Error('Unknown file.');
-  shell.showItemInFolder(p);
+  if (!QUIET) shell.showItemInFolder(p);
   return {};
 }));
 
@@ -2133,7 +2420,7 @@ async function clipFor(p) {
     path: p, root: lib ? lib.path : null, url: pathToFileURL(p).href, name: path.basename(p), sub: '', date: f.date, size: st.size,
     source: lib ? lib.kind : 'file', kind: f.kind, type: f.type, edited: f.edited, origin: f.origin,
     gameName: meta && meta.app ? cleanGame(meta.app) : f.fromName || f.game !== 'Other' ? f.game : lib ? '' : 'Opened file', game: '', duration: e.duration || null,
-    users: meta ? meta.users : [], edit: editFor(p), title: names.all()[nameKey(st, meta, e.tags)] || null, external: !lib,
+    users: meta ? meta.users : [], edit: editFor(p), title: names.all()[nameKey(st, meta, e.tags)] || null, fav: !!favs.all()[nameKey(st, meta, e.tags)], external: !lib,
   };
 }
 ipcMain.handle('open-path', wrap(async (_e, p) => ({ clip: await clipFor(p) })));
@@ -2162,10 +2449,11 @@ ipcMain.handle('lib-add-folder-path', wrap(async (_e, p) => {
   return { changed: true, added: p };
 }));
 
-ipcMain.handle('lib-scan', wrap(async () => {
+function scanNow() {
   if (!scanning) scanning = scanLibrary().finally(() => { scanning = null; });
   return scanning;
-}));
+}
+ipcMain.handle('lib-scan', wrap(scanNow));
 ipcMain.handle('game-icon', async (_e, name) => {
   try { return await gameIcon(String(name || '')); } catch (e) { return null; }
 });
@@ -2198,9 +2486,9 @@ ipcMain.handle('lib-action', wrap(async (_e, action, p) => {
     return {};
   }
   if (!(action === 'reveal-folder' ? inLibrary(p) : allowed(p)) || !fs.existsSync(p)) throw new Error("That clip isn't there anymore.");
-  if (action === 'reveal') shell.showItemInFolder(p);
+  if (action === 'reveal') { if (!QUIET) shell.showItemInFolder(p); }
   else if (action === 'copy') await copyFileToClipboard(p);
-  else if (action === 'reveal-folder') { if (!isDir(p)) throw new Error("That folder isn't there anymore."); shell.openPath(p); }
+  else if (action === 'reveal-folder') { if (!isDir(p)) throw new Error("That folder isn't there anymore."); if (!QUIET) shell.openPath(p); }
   else throw new Error('Unknown action.');
   return {};
 }));
@@ -2336,8 +2624,16 @@ ipcMain.handle('win', (_e, what) => {
   else if (what === 'zoom-out') wc.setZoomLevel(Math.max(-3, z - 0.5));
   else if (what === 'zoom-reset') wc.setZoomLevel(0);
   else if (what === 'fullscreen') win.setFullScreen(!win.isFullScreen());
+  else if (what === 'full-on' || what === 'full-off') {
+    // the editor's full screen view: remembers whether the window was already full screen (F11)
+    const was = win.isFullScreen();
+    win.setFullScreen(what === 'full-on');
+    return { zoom: z, fullscreen: win.isFullScreen(), was };
+  }
   return { zoom: wc.getZoomLevel(), fullscreen: win.isFullScreen() };
 });
+// Discord's upload limit in MB (Settings > Discord uploads): free 20, Nitro Basic 50, Nitro 1 GB (Oct 22, 2026)
+const DISCORD_LIMITS = [20, 50, 1024];
 ipcMain.handle('settings-get', wrap(async () => {
   const s = readSettings();
   return {
@@ -2345,7 +2641,9 @@ ipcMain.handle('settings-get', wrap(async () => {
     discordIdDetected: s.discordId || null, discordIdManual: s.discordIdManual || null,
     folders: await libFolders(), detected: await detectedFolders(), custom: Array.isArray(s.folders),
     cache: dirSize(thumbDir()),
-    updateMode: updateMode(), updates: !!updater, deleteMode: deleteMode(), editSave: s.editSave === 'auto' ? 'auto' : 'manual', renameFiles: s.renameFiles === true,
+    updateMode: updateMode(), updates: !!updater, deleteMode: deleteMode(), editSave: s.editSave === 'auto' ? 'auto' : 'manual', renameFiles: s.renameFiles !== false, dry: DRY,
+    discordLimit: DISCORD_LIMITS.includes(s.discordLimit) ? s.discordLimit : DISCORD_LIMITS[0],
+    hoverPlay: s.hoverPlay !== false, skip: SKIPS.includes(s.skip) ? s.skip : 10, exportTo: exportTo(),
   };
 }));
 ipcMain.handle('settings-set', wrap(async (_e, patch) => {
@@ -2359,12 +2657,36 @@ ipcMain.handle('settings-set', wrap(async (_e, patch) => {
   if (patch && ['recycle', 'delete'].includes(patch.deleteMode)) s.deleteMode = patch.deleteMode;
   if (patch && ['manual', 'auto'].includes(patch.editSave)) s.editSave = patch.editSave;
   if (patch && typeof patch.renameFiles === 'boolean') s.renameFiles = patch.renameFiles;
+  if (patch && DISCORD_LIMITS.includes(patch.discordLimit)) s.discordLimit = patch.discordLimit;
+  if (patch && typeof patch.hoverPlay === 'boolean') s.hoverPlay = patch.hoverPlay;
+  if (patch && SKIPS.includes(patch.skip)) s.skip = patch.skip;
   writeSettings(s);
   if (patch && patch.updateMode) {
     sendUpdate();
     if (patch.updateMode === 'auto') downloadUpdate();
   }
   return {};
+}));
+const SKIPS = [5, 10, 15]; // seconds the skip buttons and J / L move (Settings > Skip length)
+// Settings > Exports: 'clip' = next to each clip, 'pick' = choose one folder. The folder joins the
+// library (unless it's already in it), so exports still show up in Backstage.
+ipcMain.handle('export-folder', wrap(async (_e, what) => {
+  if (what === 'clip') { const s = readSettings(); delete s.exportTo; writeSettings(s); return { changed: true }; }
+  if (what !== 'pick') throw new Error('Unknown choice.');
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a folder for exports', defaultPath: exportTo() || app.getPath('videos'), properties: ['openDirectory', 'createDirectory'] });
+  const p = !r.canceled && r.filePaths[0];
+  if (!p) return { changed: false };
+  const cur = await libFolders();
+  // adding a folder that holds the clip folders would list every clip twice
+  if (cur.some(f => isInside(p, f.path))) throw new Error('Your clip folders are inside that folder. Choose or make a folder just for exports.');
+  const s = readSettings();
+  s.exportTo = p;
+  const old = await oldExportsDir();
+  if (old && samePath(old, p)) delete s.oldExportsOff; // the old exports folder, in use again
+  writeSettings(s);
+  if (cur.some(f => samePath(f.path, p) || isInside(f.path, p))) return { changed: true };
+  await setFolders([...cur.filter(f => f.kind !== 'trimmed').map(f => f.path), p]);
+  return { changed: true, added: p };
 }));
 ipcMain.handle('thumbs-clear', wrap(async () => {
   fs.rmSync(thumbDir(), { recursive: true, force: true });
@@ -2639,6 +2961,21 @@ function argvFile(argv) {
   return argv.slice(app.isPackaged ? 1 : 2).find(a => !a.startsWith('--') && fs.existsSync(a) && fs.statSync(a).isFile());
 }
 
+// Tests on a PC someone is using (BACKSTAGE_QUIET = the desktop's window handle): the window stays
+// below every other window, full screen too, and never takes focus; nothing is heard, the real clipboard
+// is left alone (quietClip stands in for it) and no Explorer window opens.
+const QUIET = app.isPackaged ? '' : process.env.BACKSTAGE_QUIET || '';
+if (QUIET) app.commandLine.appendSwitch('mute-audio');
+let quietClip = '';
+function showQuietly() {
+  const sink = () => { try { win.moveAbove(`window:${QUIET}:0`); } catch (e) { /* no desktop handle: just unfocused */ } };
+  win.setOpacity(0); // not seen until it's at the bottom
+  win.showInactive();
+  sink();
+  win.setOpacity(1);
+  win.on('enter-full-screen', sink); win.on('leave-full-screen', sink);
+}
+
 function createWindow() {
   // size: last time's, else roomy enough for the library (sidebar + three cards a row), never
   // bigger than the screen
@@ -2654,6 +2991,7 @@ function createWindow() {
   if (Number.isFinite(saved.x) && Number.isFinite(saved.y) && onScreen({ ...size, x: saved.x, y: saved.y })) { size.x = saved.x; size.y = saved.y; }
   win = new BrowserWindow({
     ...size, minWidth: 980, minHeight: 640,
+    ...(QUIET ? { show: false, focusable: false } : {}),
     backgroundColor: '#0a090c',
     title: APP_NAME,
     // the test build (run from source) gets an orange T badge so it stands out in the taskbar
@@ -2679,7 +3017,8 @@ function createWindow() {
     else if (cmd === 'browser-forward') win.webContents.send('nav', 'forward');
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  if (saved.maximized) win.maximize();
+  if (QUIET) showQuietly();
+  else if (saved.maximized) win.maximize();
   // remember size, position and maximized for next time
   let saveTimer = null;
   const remember = () => {
@@ -2693,9 +3032,8 @@ function createWindow() {
     }, 400);
   };
   for (const ev of ['resize', 'move', 'maximize', 'unmaximize']) win.on(ev, remember);
-  win.webContents.on('console-message', (e, level, message) => {
-    const lv = typeof level === 'number' ? level : e.level, msg = typeof message === 'string' ? message : e.message;
-    if (lv === 3 || lv === 'error') log('error (window):', String(msg).slice(0, 1500));
+  win.webContents.on('console-message', e => {
+    if (e.level === 'error') log('error (window):', String(e.message).slice(0, 1500));
   });
   win.webContents.on('render-process-gone', (_e, d) => log('window crashed:', d && d.reason));
   log(`started ${APP_NAME} ${app.getVersion()} on Windows ${os.release()}${app.isPackaged ? '' : ' (test build)'}`);
@@ -2717,7 +3055,7 @@ if (engineTest) { /* the test sets up its own window */ } else if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', async (_e, argv) => {
-    if (win) {
+    if (win && !QUIET) {
       if (win.isMinimized()) win.restore();
       // Windows often refuses to raise a window for another program's launch: pin it on top for a moment
       win.setAlwaysOnTop(true); win.show(); win.focus(); win.setAlwaysOnTop(false);

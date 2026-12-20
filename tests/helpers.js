@@ -38,6 +38,30 @@ function gopLibrary() {
   return [path.dirname(dir)];
 }
 
+// On a Windows PC someone is using, test windows open on the rightmost monitor that isn't the main one
+//. The place is written into the profile before the app starts, so the window is never on
+// the main monitor, not even for a moment. No other monitor: nothing changes. BACKSTAGE_QUIET (below)
+// keeps it below every other window and from ever taking focus from a game or from typing. Returns the
+// value for it.
+let sideSpot, desktop = '1';
+function placeWindow(ud) {
+  if (process.platform !== 'win32') return '';
+  if (sideSpot === undefined) {
+    const out = require('child_process').execFileSync('powershell', ['-NoProfile', '-Command',
+      'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | ? { -not $_.Primary } | sort { $_.Bounds.X } | select -Last 1 | % { "$($_.WorkingArea.X),$($_.WorkingArea.Y)" }; (Add-Type -PassThru -Name Desk -Namespace W -MemberDefinition \'[DllImport("user32.dll")] public static extern IntPtr GetShellWindow();\')::GetShellWindow().ToInt64()'], { encoding: 'utf8', windowsHide: true }).trim();
+    const lines = out.split(/\r?\n/), spot = lines.find(l => l.includes(',')), [x, y] = (spot || '').split(',').map(Number);
+    desktop = lines[lines.length - 1];
+    sideSpot = spot ? { x: x + 20, y: y + 20, width: 1500, height: 920, maximized: false } : null;
+  }
+  if (!sideSpot) return desktop;
+  fs.mkdirSync(ud, { recursive: true });
+  const f = path.join(ud, 'settings.json');
+  const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
+  fs.writeFileSync(f, JSON.stringify({ ...s, window: sideSpot }));
+  if (!fs.existsSync(path.join(ud, '.migrated'))) fs.writeFileSync(path.join(ud, '.migrated'), ''); // or the old Clip Editor's settings would replace these
+  return desktop;
+}
+
 // ownExports false: exports go next to their clip, as in the real app (copy the library to tests/out first)
 async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = false, ownExports = true } = {}) {
   const ud = path.join(OUT, 'profile-' + name);
@@ -45,12 +69,16 @@ async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = 
   if (!keepProfile) fs.rmSync(ud, { recursive: true, force: true });
   fs.rmSync(ex, { recursive: true, force: true });
   fs.mkdirSync(ex, { recursive: true });
+  // renaming a clip renames its file by default: never in the fixtures. Tests for it use their own library and turn it on
+  if (!keepProfile) { fs.mkdirSync(ud, { recursive: true }); fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ renameFiles: false })); fs.writeFileSync(path.join(ud, '.migrated'), ''); }
+  const quiet = placeWindow(ud);
   // software WebGPU in a headless container; without these flags the player uses its 2D fallback
   const gpuFlags = gpu ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] : [];
   const app = await _electron.launch({
     executablePath: require(path.join(ROOT, 'node_modules', 'electron')),
-    args: [ROOT, '--user-data-dir=' + ud, ...gpuFlags],
-    env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', BACKSTAGE_LIBRARY: library.join(path.delimiter), ...(ownExports ? { BACKSTAGE_EXPORTS: ex } : {}),
+    // a window that's fully covered would stop drawing
+    args: [ROOT, '--user-data-dir=' + ud, ...(quiet ? ['--disable-features=CalculateNativeWinOcclusion'] : []), ...gpuFlags],
+    env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', BACKSTAGE_QUIET: quiet, BACKSTAGE_LIBRARY: library.join(path.delimiter), ...(ownExports ? { BACKSTAGE_EXPORTS: ex } : {}),
       // the Linux ffmpeg-static build crashes on MPEG-TS (smart cut); the system one is fine
       ...(process.platform === 'linux' && fs.existsSync('/usr/bin/ffmpeg') ? { BACKSTAGE_FFMPEG: '/usr/bin/ffmpeg' } : {}) },
   });
@@ -87,4 +115,4 @@ async function openDiscordClip(w) {
   await w.waitForTimeout(1200);
 }
 
-module.exports = { ROOT, OUT, FIX, LIB, bigLibrary, gopLibrary, launch, checker, openDiscordClip };
+module.exports = { ROOT, OUT, FIX, LIB, bigLibrary, gopLibrary, launch, placeWindow, checker, openDiscordClip };

@@ -46,7 +46,7 @@ if (process.argv[2] === '--compare') {
   await w.click('#sidetoggle'); await settle(); await w.mouse.move(700, 500); await settle(); S.collapsed = await snap();
   await w.hover('#games .game >> nth=1'); await settle(); S.railTip = await snap();
   await w.click('#sidetoggle'); await settle();
-  await w.click('#appmenu'); await w.waitForTimeout(200); await w.hover('#ctxmenu >> text=File'); await w.waitForTimeout(200); await w.click('#ctxsub >> text=Settings'); await settle(); S.settings = await snap();
+  await w.click('#appmenu'); await w.waitForTimeout(200); await w.click('#ctxmenu >> text=Settings'); await settle(); S.settings = await snap();
   await w.keyboard.press('Escape'); await settle();
   await w.click('#folderbtn'); await settle(); S.folders = await snap();
   await w.click('#folderbtn'); await settle();

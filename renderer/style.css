@@ -455,13 +455,21 @@ body.resizing *{user-select:none}
 #setov{position:fixed;left:0;right:0;bottom:0;top:40px;z-index:25;display:flex;align-items:center;justify-content:center;padding:28px;background:rgba(0,0,0,0);transition:background .16s ease}
 #setov[hidden]{display:none}
 #setov.on{background:rgba(0,0,0,.72)}
-.set-box{width:780px;max-width:100%;max-height:100%;display:flex;flex-direction:column;background:#111013;border:1px solid #232227;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.6);opacity:0;transform:scale(.985);transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.2,1)}
+.set-box{width:920px;max-width:100%;max-height:100%;display:flex;flex-direction:column;background:#111013;border:1px solid #232227;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.6);opacity:0;transform:scale(.985);transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.2,1)}
 #setov.on .set-box{opacity:1;transform:none}
 .set-head{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 6px 26px}
 .set-head h2{margin:0;font-size:20px}
 .set-head .ibtn{color:var(--mute)}
 .set-head .ibtn:hover{color:#fff;background:#232227}
-.set-scroll{overflow-y:auto;padding:8px 26px 26px}
+.set-main{display:flex;min-height:0;flex:1}
+.set-nav{flex:none;width:168px;padding:8px 0 20px 14px;display:flex;flex-direction:column;gap:2px}
+.set-nav button{text-align:left;border:0;border-radius:7px;background:transparent;color:var(--mute);font:inherit;font-size:14px;padding:8px 12px;cursor:pointer;transition:background .12s ease,color .12s ease}
+.set-nav button:hover{background:#1c1b20;color:var(--text)}
+.set-nav button[aria-current=true]{background:#232228;color:#fff;font-weight:600}
+@media (max-width:760px){.set-nav{display:none}}
+.set-scroll{flex:1;min-width:0;overflow-y:auto;padding:8px 26px 26px}
+.setgroup>h2{font-size:18px;margin:0 0 14px}
+.setgroup+.setgroup{border-top:1px solid #232227;margin-top:30px;padding-top:24px}
 .setsec{margin-bottom:24px}
 .setsec h3{font-size:15px;margin:0 0 4px}
 .setnote{color:var(--mute);font-size:13px;margin:0 0 10px}
@@ -1105,3 +1113,117 @@ body.editlevel #libside{align-self:start;height:calc(100% - var(--qttlh,330px))}
 .qt-speedrow{grid-column:1/-1;display:flex;align-items:center;gap:10px}
 .qt-speed{flex:1;display:flex;gap:3px;min-width:0}
 .qt-speed .chip{flex:1 1 0;min-width:0;padding:4px 0;text-align:center;font-size:11.5px;border-radius:6px;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+/* full screen (F): the picture fills the screen with a play bar over it that hides while playing */
+.qt-fsbar{display:none}
+body.qtfull #qt{z-index:35}
+body.qtfull #titlebar{-webkit-app-region:no-drag}
+body.qtfull .qt-stage{position:fixed;inset:0;z-index:100;background:#000;border:0;border-radius:0;cursor:default}
+body.qtfull .qt-stage .qt-view{outline:0;border-radius:0}
+body.qtfull .qt-stage #qtedit{display:none}
+body.qtfull .qt-stage.fsidle{cursor:none}
+body.qtfull .qt-fsbar{display:flex;flex-direction:column;gap:2px;position:absolute;left:0;right:0;bottom:0;padding:40px 18px 10px;background:linear-gradient(transparent,rgba(0,0,0,.75));transition:opacity .2s ease;cursor:default}
+body.qtfull .qt-stage.fsidle .qt-fsbar{opacity:0;pointer-events:none}
+.qt-fsseek{position:relative;height:16px;cursor:pointer;touch-action:none}
+.qt-fsseek::before{content:'';position:absolute;left:0;right:0;top:6px;height:4px;border-radius:2px;background:rgba(255,255,255,.25)}
+.qt-fsfill{position:absolute;left:0;top:6px;height:4px;border-radius:2px;background:var(--acc)}
+.qt-fsknob{position:absolute;top:3px;width:10px;height:10px;margin-left:-5px;border-radius:50%;background:#fff;opacity:0;transition:opacity .12s ease}
+.qt-fsseek:hover .qt-fsknob,.qt-fsseek:active .qt-fsknob{opacity:1}
+.qt-fsseek:hover::before,.qt-fsseek:hover .qt-fsfill{top:5px;height:6px;border-radius:3px}
+.qt-fsrow{display:flex;align-items:center;gap:4px;color:#fff}
+.qt-fsrow .ibtn{color:#fff}
+.qt-fsrow .ibtn:hover{background:rgba(255,255,255,.12)}
+.qt-fsrow .ibtn.sm .ico{width:19px;height:19px}
+.qt-fsrow .ibtn.off{color:var(--red)}
+.qt-fsrow input[type=range]{width:90px;accent-color:#fff}
+.qt-fstime{margin-left:8px;font-size:13px;color:rgba(255,255,255,.75);font-variant-numeric:tabular-nums;white-space:nowrap}
+.qt-fstime b{color:#fff;font-weight:600}
+.qt-fstitle{flex:1;min-width:0;margin-left:12px;font-size:13px;color:rgba(255,255,255,.75);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#fsloop:not(.on){color:rgba(255,255,255,.45)}
+#etlfull,#qtfull{color:var(--mute)}
+#etlfull:hover,#qtfull:hover{color:#fff}
+#fsloop.on{background:transparent}
+#fsloop.on:hover{background:rgba(255,255,255,.12)}
+
+/* ---------- Favorites (star top right on cards) and the size over Discord's limit ---------- */
+:root{--fav:#f0b232;--warn:#f0b232}
+.cfav{position:absolute;right:10px;top:10px;z-index:3;opacity:0;transform:translateX(6px);transition:opacity .18s ease,transform .22s var(--ease),color .15s;pointer-events:none}
+.clip:hover .cfav,.clip.fav .cfav{opacity:1;transform:none;pointer-events:auto}
+.clip.fav .cfav{color:var(--fav)}
+.cfav:hover{color:var(--fav)}
+.clip .cact{top:46px}
+#libgrid.selecting .clip:not(.fav) .cfav{opacity:0;pointer-events:none}
+.clip.loading .cfav{visibility:hidden}
+.clip.lc .cfav{right:6px;top:6px}
+.clip.lc .cact{top:42px}
+.qt-size.over{color:var(--warn)}
+/* menus and popups fade very briefly (popIn / popOut in library.js); the copy that fades out takes no clicks */
+.popghost,.popghost *{pointer-events:none!important}
+
+/* ---------- Home's cards (Dec 20, his design): the whole video on top, never cropped, and the text
+   under it on dark frosted glass (the clip's own picture, blurred). The text always shows; on hover Trim
+   and Copy sit beside the title and the seek bar is on the video's bottom edge. The editor's compact
+   cards (.lc) keep their own look. --cbar is V_BAR in library.js. ---------- */
+.cback,.csnd,.clip.lc.filetitle .cfile{display:none}
+#libgrid .clip{--cbar:66px;aspect-ratio:auto;background:#141317}
+#libgrid .clip>img,#libgrid .clip>video{inset:0 0 auto 0;height:calc(100% - var(--cbar));object-fit:contain;z-index:1}
+#libgrid .clip>img{transition:opacity .32s ease}
+#libgrid .clip::before{z-index:1}
+#libgrid .clip .ph{bottom:var(--cbar);padding:0;z-index:1}
+#libgrid .clip .shade2,#libgrid .clip .cfile{display:none}
+#libgrid .cback{display:block;position:absolute;inset:-30px;background-size:cover;background-position:center bottom;filter:blur(22px) saturate(1.35);transition:opacity .32s ease}
+#libgrid .clip.loading .cback{opacity:0}
+#libgrid .clip .cbottom,#libgrid.selecting .clip:hover .cbottom{height:var(--cbar);box-sizing:border-box;padding:10px 14px 0;transform:none;background:rgba(20,19,24,.8);border-top:1px solid rgba(255,255,255,.09);transition:opacity .32s ease}
+#libgrid .clip .csub{color:#d6d5d9}
+#libgrid .clip .csubrow,#libgrid .clip:hover .csubrow{opacity:1;height:18px;margin:0}
+#libgrid:not(.selecting) .clip:hover .ctitle,#libgrid .clip.scrubbing .ctitle{padding-right:76px}
+#libgrid .clip .hbar{position:absolute;inset:0;display:block;height:auto;padding:0;pointer-events:none;transition:opacity .18s ease}
+#libgrid:not(.selecting) .clip:hover .hbar,#libgrid .clip.scrubbing .hbar{opacity:1}
+#libgrid .cbtns{position:absolute;right:12px;top:7px;display:flex;gap:6px}
+#libgrid .hbtn{width:32px;height:26px;padding:0}
+#libgrid:not(.selecting) .clip:hover .cbtns,#libgrid:not(.selecting) .clip:hover .trk,#libgrid .clip.scrubbing .trk{pointer-events:auto}
+/* the buttons' icons, each sized so they all look equally big (the drawings fill their 24 units differently) */
+#libgrid .clip :is(.cbtn,.hbtn) .ico{width:var(--i);height:var(--i);flex:none}
+#libgrid .cfav{--i:20px}
+#libgrid .cact .cbtn{--i:24px}
+#libgrid .cact .cbtn+.cbtn{--i:22px}
+#libgrid .csnd{--i:22px}
+#libgrid .csnd .ico{transform:translateX(-1px)}
+#libgrid .hbtn{--i:19px}
+/* previews' sound: under the other buttons */
+#libgrid .csnd{display:inline-flex;position:absolute;right:10px;bottom:calc(var(--cbar) + 26px);z-index:2;opacity:0;pointer-events:none;transition:opacity .18s ease}
+#libgrid:not(.selecting):not(.nohover) .clip:hover:not(.scrubbing,:has(.trk:hover)) .csnd{opacity:1;pointer-events:auto}
+#libgrid .clip.loading .csnd{visibility:hidden}
+/* The seek bar, with YouTube's sizes: a 5 px line that reacts to the mouse in the video's bottom 28 px, then
+   sits 10 px up and 12 px in from the sides (PV_W and BAR_IN in library.js) */
+#libgrid .clip{--barup:.1s cubic-bezier(.05,0,0,1)}
+#libgrid .trk{position:absolute;left:0;right:0;top:-5px;height:5px;display:block;z-index:3;transition:left var(--barup),right var(--barup),top var(--barup)}
+#libgrid .trk::before{inset:0;height:auto;border-radius:0}
+#libgrid .trk::after{content:"";position:absolute;left:0;right:0;top:-23px;bottom:-2px}
+#libgrid .trk .hov{position:absolute;top:0;bottom:0;background:rgba(255,255,255,.5);opacity:0}
+#libgrid .trk .fill{height:100%;border-radius:0}
+#libgrid .trk .fill::after{top:50%;right:-6px;margin-top:-6px;transform:scale(0);transition:transform .1s}
+#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .trk{left:12px;right:12px;top:-15px}
+#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .trk::before,#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .fill{border-radius:2.5px}
+#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .trk::after{left:-12px;right:-12px;top:-13px;bottom:-12px}
+#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .trk .hov{opacity:1}
+#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .trk .fill::after{transform:none}
+#libgrid .clip.scrubbing .trk .fill::after{width:16px;height:16px;right:-8px;margin-top:-8px}
+#libgrid .hbar::before{content:"";position:absolute;left:0;right:0;top:-28px;height:28px;background:linear-gradient(transparent,rgba(0,0,0,.5));opacity:0;transition:opacity .1s;z-index:2}
+#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .hbar::before{opacity:1}
+/* the picture of the moment under the mouse; held, it fills the video */
+#libgrid .pv{position:absolute;width:132px;bottom:calc(100% + 56px);transform:translateX(-50%);pointer-events:none;opacity:0;transition:opacity .1s}
+#libgrid .clip:is(.scrubbing,:has(.trk:hover)) .pv{opacity:1}
+#libgrid .pv video{position:static;display:block;width:100%;height:auto;aspect-ratio:16/9;box-sizing:border-box;border:2px solid #fff;border-radius:8px;background:#000;object-fit:contain;transition:none}
+#libgrid .pv span{position:absolute;left:50%;bottom:-6px;transform:translate(-50%,100%);font-size:15px;line-height:20px;font-weight:500;color:#fff;text-shadow:0 0 4px rgba(0,0,0,.75),0 1px 2px rgba(0,0,0,.6);white-space:nowrap}
+#libgrid .clip.scrubbing .pv{width:100%;left:50%!important;bottom:100%}
+#libgrid .clip.scrubbing .pv video{border:0;border-radius:0}
+#libgrid .clip.scrubbing .pv span{bottom:46px;transform:translateX(-50%);font-size:12px;line-height:18px;font-weight:700;text-shadow:none;background:rgba(0,0,0,.6);border-radius:16px;padding:6px 14px}
+#libgrid .clip.scrubbing :is(.cact,.cfav,.cchk,.ckind){opacity:0;pointer-events:none;transition:opacity .1s}
+
+/* the files a question would rename: old name, then the new one under it */
+.nameslist{max-height:260px;overflow-y:auto;margin:-8px 0 22px;background:#0c0b0e;border:1px solid #2e2d33;border-radius:8px}
+.namesitem{padding:9px 12px}
+.namesitem+.namesitem{border-top:1px solid #232227}
+.namesitem div{overflow-wrap:anywhere;user-select:text}
+.nm-old{color:var(--dim);font-size:12px}
+.nm-new{color:#fff;font-size:14px;margin-top:2px}

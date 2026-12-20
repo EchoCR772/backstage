@@ -6,14 +6,11 @@
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT, FIX } = require('./helpers');
+const { launch, checker, gopLibrary, ROOT, OUT, FIX } = require('./helpers');
 const { check, done } = checker('names');
 
-const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
-const tagsOf = f => {
-  const out = execFileSync(FF.replace(/ffmpeg$/, 'ffprobe'), ['-v', 'error', '-show_entries', 'format_tags', '-of', 'json', f]).toString();
-  return JSON.parse(out).format.tags || {};
-};
+const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : require(path.join(ROOT, 'node_modules', 'ffmpeg-static'));
+const tagsOf = f => Object.fromEntries(execFileSync(FF, ['-v', 'error', '-i', f, '-f', 'ffmetadata', '-']).toString().split(/\r?\n/).map(l => l.match(/^([^;=]+)=(.*)$/)).filter(Boolean).map(m => [m[1], m[2].replace(/\\(.)/g, '$1')]));
 
 (async () => {
   // a small library of its own (exports land next to the clips, so never the fixtures)
@@ -52,7 +49,7 @@ const tagsOf = f => {
     const rc = await w.evaluate(n => { const c = L.data.clips.find(x => x.name === n); return c && { kind: c.kind, type: c.type, origin: c.origin }; }, path.basename(recovered));
     check(rc && rc.kind === 'recording' && rc.type === 'recording' && rc.origin === 'encore', 'a recovered Encore file (only encore_id) is an Encore recording', rc);
     const badge = await w.$eval(`#libgrid .clip:has(.cfile:text-is("${path.basename(echo)}")) .cklabel`, e => e.textContent);
-    check(badge === 'Echo', "Encore's replays are badged Echo", badge);
+    check(badge === 'Replay', "Encore's replays are badged Replay", badge);
 
     // the filters: only the ones that pick out some of the clips
     const chips = () => w.$$eval('#libkinds .chip', e => e.map(x => x.textContent + (x.classList.contains('on') ? '*' : '')).join());

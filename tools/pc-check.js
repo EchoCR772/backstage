@@ -1,4 +1,4 @@
-// One-off check of the test build on Cristian's PC (real GPU, real clips), run while he's away.
+// One-off check of the test build on the main PC (real GPU, real clips), run without getting in the way.
 // Uses a COPY of his profile in %TEMP%\bs-check-profile and exports to %TEMP%\bs-check-exports:
 // his installed app, his real settings/edits and his clip folders are only read, never written.
 const path = require('path');
@@ -7,6 +7,9 @@ const { spawnSync } = require('child_process');
 const TEMP = process.env.TEMP;
 const { _electron } = require(path.join(TEMP, 'bs-pw', 'node_modules', 'playwright-core'));
 const ROOT = path.resolve(__dirname, '..');
+const Module = require('module'), load = Module._load;
+Module._load = (n, ...a) => load(n === 'playwright' ? path.join(TEMP, 'bs-pw', 'node_modules', 'playwright-core') : n, ...a); // helpers.js asks for 'playwright'
+const { placeWindow } = require(path.join(ROOT, 'tests', 'helpers.js'));
 const UD = path.join(TEMP, 'bs-check-profile'), EX = path.join(TEMP, 'bs-check-exports'), OUT = path.join(TEMP, 'bs-check.txt');
 const FF = require(path.join(ROOT, 'node_modules', 'ffmpeg-static'));
 fs.writeFileSync(OUT, '');
@@ -27,7 +30,8 @@ function psnr(out, src, tOut, tSrc, crop, W, H) {
   fs.rmSync(UD, { recursive: true, force: true });
   fs.cpSync(path.join(process.env.APPDATA, 'Backstage'), UD, { recursive: true, filter: s => !/\\(Cache|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|DawnWebGPUCache|logs|Crashpad)(\\|$)/i.test(s) });
   fs.rmSync(EX, { recursive: true, force: true }); fs.mkdirSync(EX, { recursive: true });
-  const app = await _electron.launch({ executablePath: require(path.join(ROOT, 'node_modules', 'electron')), args: [ROOT, '--user-data-dir=' + UD], env: { ...process.env, BACKSTAGE_EXPORTS: EX } });
+  const quiet = placeWindow(UD); // on the side monitor, below everything, never taking focus
+  const app = await _electron.launch({ executablePath: require(path.join(ROOT, 'node_modules', 'electron')), args: [ROOT, '--user-data-dir=' + UD, '--disable-features=CalculateNativeWinOcclusion'], env: { ...process.env, BACKSTAGE_QUIET: quiet, BACKSTAGE_EXPORTS: EX } });
   const w = await app.firstWindow();
   const errs = [];
   w.on('pageerror', e => errs.push(String(e.stack || e).slice(0, 300)));

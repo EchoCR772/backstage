@@ -16,15 +16,29 @@ NODE_PATH=$(npm root -g) xvfb-run -a node tests/run.js --gpu     # overlay also 
 Each test prints PASS/FAIL with the checks that failed. Profiles, exports and the big scrolling
 library are created in `tests/out/` (ignored by git).
 
+On a Windows PC, `launch` opens the test window on the rightmost monitor that isn't the main one. A script
+that starts the app without `launch` must call `placeWindow(profileFolder)` first
+and pass what it returns as env `BACKSTAGE_QUIET`: that keeps the window below every other window, full
+screen too, without focus or sound, and leaves the clipboard alone.
+
 ## Tests
 - `overlay.test.js`: the editor end to end (open, play, click-to-pause, keyboard and typed trims, frame keys, transport buttons, playhead trapped, a row per person, mute, export video/audio with the confirmation, ready-made copy, menus, saved trim, rename from the title, card length, card copy).
 - `library.test.js`: card controls, right-click menu, rename, NEW badges, folder filter and games sidebar, tabs (next clip, Ctrl+Tab, back/forward), settings overlay, scrolling with 64 clips, refreshes keep the cards.
 - `export.test.js`: smart cut (exact frame count, length, clean decode), names on exports/copies, named hard links, drag-ready files, Replace original (tracks, Discord info, dates, name).
 - `effects.test.js`: Trim and Edit, the Edit timeline (tracks, trimming on V1, zoom), undo/redo, split/duplicate, the asset panel, Save Changes / Cancel, exports with effects and under a size.
+- `leaving.test.js`: leaving a clip with back (mouse, arrow, Alt+Left) asks about unsaved changes in Edit, once; Trim saves as you go.
 - `cliplist.test.js`: the editor's clip list (compact cards, virtual scrolling, games filter it, back to top).
 - `encore.test.js`: Encore recordings (audio rows, badge, size preview, exports).
 - `games.test.js`: finding a game (sidebar search and Recent / Alphabetical sort), Edit's tabs in the sidebar, the Clips tab's game picker, folding the panel, the timeline running under the sidebar.
 - `fixes.test.js`: his Nov 2 round: Discard after playing in Edit, a newly saved clip showing up in the editor's list, a half-written clip getting its picture once finished, drawing after undo, Edit's full transport bar and icons, tooltips below the title bar, V1 pictures kept while scrolling.
+- `fullscreen.test.js`: the editor's full screen (Trim's and Edit's buttons, F, Esc, the exit button; covers the window with nothing over it, play bar time over the trim, seek line, the bar hiding while playing, only playback keys, F11 kept, Ctrl+W leaves it). Also runs with `--gpu` directly.
+- `favorites.test.js`: Favorites (the star top right on cards, hidden until hover unless starred; Add/Remove from Favorites in the right-click menu for one or several clips and in the editor's ⋯ menu; the Favorites filter showing up and turning itself off; stars following a renamed file and Replace original; favorites.json kept over a restart).
+- `uploadlimit.test.js`: Settings > Discord uploads (Free 20 MB, Nitro Basic 50 MB, Nitro 1 GB): the Copy under / Export under items, the amber size, the Copy warnings and the card copy toast follow it; Copy under gives the plain copy when it already fits; under 1 GB is no bigger than a normal export.
+- `popfade.test.js`: menus and popups fade in and out very briefly (card menu, ☰ menu and submenus, the game picker, the shortcuts box): the menu closes at once and a copy that takes no clicks fades and goes.
+- `settings.test.js`: the Settings page (four groups, the list on the left jumping and following), Hover previews, Skip length, Exports in one folder, kept over a restart.
+- `cards.test.js`: Home's cards: the whole video in a 16:9 area, the text under it on glass and still there on hover, file names as titles, the seek bar (its sizes, the picture under the mouse, dragging it never drags the file), the previews' sound, selecting, odd shapes, the editor's compact cards unchanged.
+- `renames.test.js`: the one-time question that renames files to their clips' names, on a library made in tests/out: odd, long, reserved and taken names, copies, files in use, a failure and a crash halfway, everything saved staying with each clip, and putting the old names back. (Other tests start with Settings > File names on "Keep", so the fixtures are never renamed.)
+- `menuhover.test.js`: card previews and the right-click menu: the card keeps playing while its menu is open, no other card starts, and the one under the mouse plays once the menu is dismissed.
 - `report.test.js`: Report a Problem and recording software reports against a stand-in server, My Reports replies.
 - `delete.test.js`: deleting clips and empty folders.
 - `style-snapshot.js`: not a pass/fail test; records computed styles in 11 states so a CSS cleanup can be proven to change nothing (`--compare a.json b.json`).

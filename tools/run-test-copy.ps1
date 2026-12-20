@@ -11,7 +11,7 @@ Start-Sleep -Milliseconds 500
 foreach ($old in @($profile, (Join-Path $env:TEMP "clip-editor-test-profile"))) { if (Test-Path $old) { Remove-Item $old -Recurse -Force } }
 New-Item -ItemType Directory $profile | Out-Null
 # settings and library data only (not Chromium's caches)
-foreach ($n in '.migrated', 'settings.json', 'edits.json', 'names.json', 'people.json', 'games.json', 'thumbs', 'icons', 'Local Storage') {
+foreach ($n in '.migrated', 'settings.json', 'edits.json', 'names.json', 'kept.json', 'favorites.json', 'silence.json', 'renames.log', 'people.json', 'games.json', 'thumbs', 'icons', 'Local Storage') {
   $p = Join-Path $real $n
   if (Test-Path $p) { Copy-Item $p (Join-Path $profile $n) -Recurse }
 }

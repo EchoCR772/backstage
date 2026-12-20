@@ -13,7 +13,7 @@
     <button id="appmenu" class="tb-btn" title="Menu"><span class="ico" data-ico="menu"></span></button>
     <button id="navback" class="tb-btn" title="Back (Alt+Left)"><span class="ico" data-ico="back"></span></button>
     <button id="navfwd" class="tb-btn" title="Forward (Alt+Right)"><span class="ico flip" data-ico="back"></span></button>
-    <span id="testbadge" class="tb-test" hidden title="Running from source with a copy of your settings, not the installed app">Test build</span>
+    <span id="testbadge" class="tb-test" hidden title="Not the installed app">Test build</span>
     <div id="tabs" role="tablist">
       <div id="libtab" class="tab libtab active" role="tab"><span id="libicon"></span><span class="tname" id="libname">All clips</span><span id="libcount"></span></div>
     </div>
@@ -39,7 +39,7 @@
       </div>
       <div id="games"></div>
       <div id="edittabs"></div>
-      <div id="sidegrip" title="Drag to resize, double-click to reset"></div>
+      <div id="sidegrip" title="Drag to resize"></div>
     </nav>
     <div id="libmain">
       <div class="libhead">
@@ -65,7 +65,10 @@
 <div id="setov" hidden>
   <div class="set-box" role="dialog" aria-label="Settings">
     <div class="set-head"><h2>Settings</h2><button class="ibtn" id="setclose" title="Close (Esc)"><span class="ico" data-ico="x"></span></button></div>
-    <div class="set-scroll"><div id="setbody"></div></div>
+    <div class="set-main">
+      <nav class="set-nav" id="setnav" aria-label="Settings sections"></nav>
+      <div class="set-scroll" id="setscroll"><div id="setbody"></div></div>
+    </div>
   </div>
 </div>
 
@@ -75,7 +78,7 @@
       <div class="qt-clipshead"><span class="qt-clipstitle" id="qtclipstitle">Clips</span><button class="gpick" id="qtgamepick"></button></div>
       <div class="qt-listwrap"><div class="qt-cliplist" id="qtcliplist"></div></div>
       <div class="qt-assets" id="qtassets"></div>
-      <div class="qt-vgrip" id="qtclipsgrip" title="Drag to resize, double-click to reset"></div>
+      <div class="qt-vgrip" id="qtclipsgrip" title="Drag to resize"></div>
     </aside>
     <div class="qt-main">
       <div class="qt-head">
@@ -86,30 +89,45 @@
           </div>
           <div class="qt-sub" id="qtsub"></div>
         </div>
-        <button class="btn sm qt-mode" id="qtedit-btn" title="Text, shapes, zoom, blur, music and more, on a full timeline (E)"><span class="ico" data-ico="edit"></span><span>Edit</span></button>
-        <button class="btn sm qt-mode" id="qttrim-btn" title="Back to the quick trim (E)"><span class="ico" data-ico="scissors"></span><span>Back to Trim</span></button>
+        <button class="btn sm qt-mode" id="qtedit-btn" title="Text, shapes, zoom and more (E)"><span class="ico" data-ico="edit"></span><span>Edit</span></button>
+        <button class="btn sm qt-mode" id="qttrim-btn" title="Back to Trim (E)"><span class="ico" data-ico="scissors"></span><span>Back to Trim</span></button>
         <div class="qt-saving">
-          <button class="btn sm qt-mode" id="qtcancel-btn" title="Discard the changes made in Edit and go back to Trim (E)">Cancel</button>
-          <button class="btn sm primary qt-mode" id="qtsave-btn" title="Keep the changes and go back to Trim">Save Changes</button>
+          <button class="btn sm qt-mode" id="qtcancel-btn" title="Discard changes (E)">Cancel</button>
+          <button class="btn sm primary qt-mode" id="qtsave-btn">Save Changes</button>
         </div>
       </div>
-      <div class="qt-stage" id="qtstage"><div class="qt-view" id="qtview"><canvas id="qtcanvas"></canvas><video id="qtvideo" hidden></video><div class="qt-levels" id="qtlevels"></div><div class="qt-edit" id="qtedit"></div></div><div class="qt-msg" id="qtmsg"></div><div class="qt-flash" id="qtflash"></div></div>
+      <div class="qt-stage" id="qtstage"><div class="qt-view" id="qtview"><canvas id="qtcanvas"></canvas><video id="qtvideo" hidden></video><div class="qt-levels" id="qtlevels"></div><div class="qt-edit" id="qtedit"></div></div><div class="qt-msg" id="qtmsg"></div><div class="qt-flash" id="qtflash"></div>
+        <div class="qt-fsbar" id="qtfsbar">
+          <div class="qt-fsseek" id="fsseek"><div class="qt-fsfill" id="fsfill"></div><div class="qt-fsknob" id="fsknob"></div></div>
+          <div class="qt-fsrow">
+            <button class="ibtn qt-play" id="fsplay" title="Play / pause (Space)"><span class="ico" data-ico="play"></span></button>
+            <button class="ibtn sm" id="fsback" title="Back 10 seconds (J)"><span class="ico" data-ico="back10"></span></button>
+            <button class="ibtn sm" id="fsfwd" title="Forward 10 seconds (L)"><span class="ico" data-ico="fwd10"></span></button>
+            <button class="ibtn sm" id="fsmute" title="Mute"><span class="ico" data-ico="headphones"></span></button>
+            <input type="range" id="fsvol" min="0" max="100" step="1" value="100" title="Listening volume">
+            <span class="qt-fstime"><b id="fscur">0:00.00</b> / <span id="fslen">0:00.00</span></span>
+            <span class="qt-fstitle" id="fstitle"></span>
+            <button class="ibtn sm" id="fsloop" title="Loop the trim"><span class="ico" data-ico="loop"></span></button>
+            <button class="ibtn sm" id="fsexit" title="Exit full screen (F)"><span class="ico" data-ico="fullExit"></span></button>
+          </div>
+        </div></div>
       <div class="qt-tl" id="qttl">
         <div class="qt-bar">
           <div class="qt-time"><b id="qtcur">0:00.00</b> / <span id="qttot">0:00.00</span><span class="qt-frame" id="qtframe"></span></div>
           <div class="qt-transport">
             <button class="ibtn sm" id="qtmarkin" title="Set the start here (I)"><span class="ico" data-ico="markIn"></span></button>
-            <button class="ibtn sm" id="qtfback" title="One frame back (,)"><span class="ico" data-ico="frameBack"></span></button>
-            <button class="ibtn sm" id="qttostart" title="Jump to the start of the trim (Home)"><span class="ico" data-ico="toStart"></span></button>
+            <button class="ibtn sm" id="qtfback" title="Frame back (,)"><span class="ico" data-ico="frameBack"></span></button>
+            <button class="ibtn sm" id="qttostart" title="Go to trim start (Home)"><span class="ico" data-ico="toStart"></span></button>
             <button class="ibtn sm" id="qtback" title="Back 10 seconds (J)"><span class="ico" data-ico="back10"></span></button>
             <button class="ibtn qt-play" id="qtplay" title="Play / pause (Space)"><span class="ico" data-ico="play"></span></button>
             <button class="ibtn sm" id="qtfwd" title="Forward 10 seconds (L)"><span class="ico" data-ico="fwd10"></span></button>
-            <button class="ibtn sm" id="qttoend" title="Jump to the end of the trim (End)"><span class="ico" data-ico="toEnd"></span></button>
-            <button class="ibtn sm" id="qtffwd" title="One frame forward (.)"><span class="ico" data-ico="frameFwd"></span></button>
+            <button class="ibtn sm" id="qttoend" title="Go to trim end (End)"><span class="ico" data-ico="toEnd"></span></button>
+            <button class="ibtn sm" id="qtffwd" title="Frame forward (.)"><span class="ico" data-ico="frameFwd"></span></button>
             <button class="ibtn sm" id="qtmarkout" title="Set the end here (O)"><span class="ico" data-ico="markOut"></span></button>
           </div>
           <div class="qt-barright">
-            <button class="ibtn sm on" id="qtloop" title="Loop the trim while playing"><span class="ico" data-ico="loop"></span></button>
+            <button class="ibtn sm on" id="qtloop" title="Loop the trim"><span class="ico" data-ico="loop"></span></button>
+            <button class="ibtn sm" id="qtfull" title="Full screen (F)"><span class="ico" data-ico="fullscreen"></span></button>
           </div>
         </div>
         <div class="qt-lane" id="qtlane">
@@ -123,17 +141,17 @@
       </div>
     </div>
     <aside class="qt-side">
-      <div class="qt-vgrip left" id="qtsidegrip" title="Drag to resize, double-click to reset"></div>
+      <div class="qt-vgrip left" id="qtsidegrip" title="Drag to resize"></div>
       <div class="qt-top">
         <div class="qt-listen" id="qtlisten">
-            <button class="ibtn sm" id="qtlmute" title="Mute listening (the export is not affected)"><span class="ico" data-ico="headphones"></span></button>
-            <input type="range" id="qtlvol" min="0" max="100" step="1" value="100" title="Listening volume (the export is not affected)">
+            <button class="ibtn sm" id="qtlmute" title="Mute (not in the export)"><span class="ico" data-ico="headphones"></span></button>
+            <input type="range" id="qtlvol" min="0" max="100" step="1" value="100" title="Listening volume">
         </div>
         <span class="qt-topsp"></span>
         <button class="ibtn sm" id="qtreveal" title="Show in Folder"><span class="ico" data-ico="folder"></span></button>
         <button class="ibtn sm" id="qthelp" title="Shortcuts"><span class="ico" data-ico="help"></span></button>
         <button class="ibtn sm" id="qtmore" title="More"><span class="ico" data-ico="more"></span></button>
-        <button class="ibtn sm" id="qtclose" title="Close (Esc)"><span class="ico" data-ico="x"></span></button>
+        <button class="ibtn sm" id="qtclose" title="Close (Ctrl+W)"><span class="ico" data-ico="x"></span></button>
       </div>
       <div class="qt-scroll">
         <h4 id="qtfxpropsh">Clip</h4>
@@ -141,12 +159,12 @@
         <div class="qt-clipprops">
         <h4>Trim</h4>
         <div class="qt-card qt-trim">
-          <label for="qtin">Start</label><input type="text" class="qt-t" id="qtin" spellcheck="false" title="Type a time and press Enter (I sets it to the playhead)">
-          <label for="qtout">End</label><input type="text" class="qt-t" id="qtout" spellcheck="false" title="Type a time and press Enter (O sets it to the playhead)">
+          <label for="qtin">Start</label><input type="text" class="qt-t" id="qtin" spellcheck="false" title="Start time">
+          <label for="qtout">End</label><input type="text" class="qt-t" id="qtout" spellcheck="false" title="End time">
           <div class="qt-speedrow"><label>Speed</label><div class="qt-speed" id="qtspeed"></div></div>
           <div class="qt-len"><b id="qtlen">0:00.00</b><span id="qtof"></span></div>
-          <button class="btn sm ghost" id="qtreset" title="Back to the whole clip">Reset</button>
-          <div class="qt-size" id="qtsize" title="Estimated size of the clip when you drag, copy or export it"></div>
+          <button class="btn sm ghost" id="qtreset" title="Use the whole clip">Reset</button>
+          <div class="qt-size" id="qtsize" title="Estimated export size"></div>
         </div>
         <h4>Audio</h4>
         <div class="qt-card qt-audio" id="qtaudio"></div>
@@ -156,20 +174,20 @@
         <div class="qt-status" id="qtstatus"></div>
         <progress id="qtbar" max="1" value="0" hidden></progress>
         <div class="qt-split primary">
-          <button class="btn primary" id="qtcopy" title="Copy the trimmed clip, then paste it into Discord with Ctrl+V (Ctrl+C)"><span class="ico" data-ico="copy"></span>Copy Video</button><button class="btn primary" id="qtcopymenu" title="More copy options"><span class="ico chev" data-ico="chev"></span></button>
+          <button class="btn primary" id="qtcopy" title="Copy Video (Ctrl+C)"><span class="ico" data-ico="copy"></span>Copy Video</button><button class="btn primary" id="qtcopymenu" title="Copy options"><span class="ico chev" data-ico="chev"></span></button>
         </div>
         <div class="qt-split" id="qtsavegrp">
-          <button class="btn" id="qtsave" title="Export the trimmed clip to your Trimmed folder"><span class="ico" data-ico="export"></span>Export</button><button class="btn" id="qtsavemenu" title="More export options"><span class="ico chev" data-ico="chev"></span></button>
+          <button class="btn" id="qtsave"><span class="ico" data-ico="export"></span>Export</button><button class="btn" id="qtsavemenu" title="Export options"><span class="ico chev" data-ico="chev"></span></button>
         </div>
       </div>
     </aside>
     <div class="etl" id="qtetl">
-      <div class="qt-hgrip" id="qttlgrip" title="Drag to resize, double-click to reset"></div>
+      <div class="qt-hgrip" id="qttlgrip" title="Drag to resize"></div>
       <div class="etl-bar">
         <div class="etl-tools">
-          <button class="ibtn sm on" id="etlselect" title="Select and move (V)"><span class="ico" data-ico="select"></span></button>
-          <button class="ibtn sm" id="etlrazor" title="Razor: click a block or a sound row to cut it there (C)"><span class="ico" data-ico="razor"></span></button>
-          <button class="ibtn sm" id="etlsnap" title="Snapping (hold Alt to do the opposite)"><span class="ico" data-ico="snap"></span></button>
+          <button class="ibtn sm on" id="etlselect" title="Select (V)"><span class="ico" data-ico="select"></span></button>
+          <button class="ibtn sm" id="etlrazor" title="Razor: cut a block (C)"><span class="ico" data-ico="razor"></span></button>
+          <button class="ibtn sm" id="etlsnap" title="Snapping (hold Alt to skip it)"><span class="ico" data-ico="snap"></span></button>
           <span class="etl-sep"></span>
           <button class="ibtn sm" id="qtundo" title="Undo (Ctrl+Z)" disabled><span class="ico" data-ico="undo"></span></button>
           <button class="ibtn sm" id="qtredo" title="Redo (Ctrl+Shift+Z)" disabled><span class="ico" data-ico="redo"></span></button>
@@ -177,24 +195,25 @@
         </div>
         <div class="etl-transport">
           <button class="ibtn sm" id="etlmarkin" title="Set the start here (I)"><span class="ico" data-ico="markIn"></span></button>
-          <button class="ibtn sm" id="etlfback" title="One frame back (,)"><span class="ico" data-ico="frameBack"></span></button>
-          <button class="ibtn sm" id="etltostart" title="Jump to the start of the trim (Home)"><span class="ico" data-ico="toStart"></span></button>
+          <button class="ibtn sm" id="etlfback" title="Frame back (,)"><span class="ico" data-ico="frameBack"></span></button>
+          <button class="ibtn sm" id="etltostart" title="Go to trim start (Home)"><span class="ico" data-ico="toStart"></span></button>
           <button class="ibtn sm" id="etlback" title="Back 10 seconds (J)"><span class="ico" data-ico="back10"></span></button>
           <button class="ibtn qt-play" id="etlplay" title="Play / pause (Space)"><span class="ico" data-ico="play"></span></button>
           <button class="ibtn sm" id="etlfwd" title="Forward 10 seconds (L)"><span class="ico" data-ico="fwd10"></span></button>
-          <button class="ibtn sm" id="etltoend" title="Jump to the end of the trim (End)"><span class="ico" data-ico="toEnd"></span></button>
-          <button class="ibtn sm" id="etlffwd" title="One frame forward (.)"><span class="ico" data-ico="frameFwd"></span></button>
+          <button class="ibtn sm" id="etltoend" title="Go to trim end (End)"><span class="ico" data-ico="toEnd"></span></button>
+          <button class="ibtn sm" id="etlffwd" title="Frame forward (.)"><span class="ico" data-ico="frameFwd"></span></button>
           <button class="ibtn sm" id="etlmarkout" title="Set the end here (O)"><span class="ico" data-ico="markOut"></span></button>
         </div>
         <div class="etl-zoom">
-          <button class="ibtn sm on" id="etlloop" title="Loop the trim while playing"><span class="ico" data-ico="loop"></span></button>
+          <button class="ibtn sm on" id="etlloop" title="Loop the trim"><span class="ico" data-ico="loop"></span></button>
+          <button class="ibtn sm" id="etlfull" title="Full screen (F)"><span class="ico" data-ico="fullscreen"></span></button>
           <span class="etl-sep"></span>
           <span class="ico" data-ico="zoom"></span>
           <input type="range" id="etlzoom" min="0" max="100" step="0.5" value="0" title="Zoom the timeline (Ctrl+wheel)">
           <button class="ibtn sm" id="etlfit" title="Fit the trim"><span class="ico" data-ico="fit"></span></button>
         </div>
       </div>
-      <div class="etl-ov" id="etlov" title="Drag to scroll the timeline"><div class="etl-ovtrim"></div><div class="etl-ovwin"></div><div class="etl-ovph"></div></div>
+      <div class="etl-ov" id="etlov" title="Drag to scroll"><div class="etl-ovtrim"></div><div class="etl-ovwin"></div><div class="etl-ovph"></div></div>
       <div class="etl-ruler" id="etlruler"></div>
       <div class="etl-tracks" id="qttracks"></div>
       <div class="etl-ph" id="etlph"></div>

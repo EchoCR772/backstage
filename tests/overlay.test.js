@@ -12,10 +12,10 @@ const { launch, checker, openDiscordClip } = require('./helpers');
   const statusText = () => w.$eval('#qtstatus', e => e.textContent);
   try {
     await openDiscordClip(w);
-    check(await w.$eval('#qtstage', e => e.dataset.renderer) === (gpu ? 'webgpu' : '2d'), 'player renderer', await w.$eval('#qtstage', e => e.dataset.renderer));
+    check(await w.$eval('#qtstage', e => e.dataset.renderer) === (gpu || process.platform !== 'linux' ? 'webgpu' : '2d'), 'player renderer (a real GPU outside the container)', await w.$eval('#qtstage', e => e.dataset.renderer));
     const rows = await w.$$eval('.qt-arow .qt-anametext', els => els.map(e => e.textContent));
     check(rows.join('|') === 'Game / Desktop|You|Person 2', 'Discord audio rows: one per person', rows);
-    check(await w.$eval('#qttitletext', e => e.textContent).then(t => /^Clip from /.test(t)), 'title before naming');
+    check(await w.$eval('#qttitletext', e => e.textContent).then(t => /^Destiny 2, /.test(t)), 'title before naming');
     check(await w.$eval('#qtsub', e => /Destiny_2_.*\.mp4/.test(e.textContent)), 'file name in the subtext');
 
     await w.keyboard.press('Space'); await w.waitForTimeout(1200); await w.keyboard.press('Space');

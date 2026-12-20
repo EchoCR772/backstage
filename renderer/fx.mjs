@@ -982,8 +982,8 @@ export function createFx(ctx) {
     row.dataset.kind = kind; row.dataset.i = i;
     const hd = head(kind === 'v' ? `V${i + 2}` : `A${Q.groups.length + i + 1}`);
     hd.append(kind === 'v'
-      ? offBtn(off, ['eye', 'eyeOff'], ['Hide this track', 'Show this track'], () => { t.hidden = !t.hidden; changed(); })
-      : offBtn(off, ['speaker', 'speakerOff'], ['Mute this track', 'Unmute this track'], () => { t.mute = !t.mute; changed(); ctx.gainsChanged(); }));
+      ? offBtn(off, ['eye', 'eyeOff'], ['Hide', 'Show'], () => { t.hidden = !t.hidden; changed(); })
+      : offBtn(off, ['speaker', 'speakerOff'], ['Mute', 'Unmute'], () => { t.mute = !t.mute; changed(); ctx.gainsChanged(); }));
     hd.oncontextmenu = e => {
       e.preventDefault();
       openMenu(e.clientX, e.clientY, [{ text: 'Delete Track', disabled: onTrack(kind, i, null).length > 0, run: () => deleteTrack(kind, i) }]);
@@ -1013,7 +1013,7 @@ export function createFx(ctx) {
     b.style.setProperty('--c', COLORS[type]);
     b.dataset.id = x.id;
     b.title = type === 'speed'
-      ? `Speed ${x.rate}×${x.mute ? ', sound muted' : ''}: ${fmt(sp.end - sp.start)} of the clip plays for ${fmt(z - a)}. Drag it or its ends; click it for its speed.`
+      ? `Speed ${x.rate}×`
       : `${NAMES[type]}: ${labelOf(x)} (${fmt(a)} to ${fmt(z)})`;
     b.append(h('span', 'trk-label', labelOf(x)), edgeGrip('s'), edgeGrip('e'));
     if (type === 'zoom') {
@@ -1025,7 +1025,7 @@ export function createFx(ctx) {
         if (st.t <= x.start || st.t >= x.end) return;
         const dm = h('div', 'trk-zs' + (F.sel === x.id && stageAt(x) === i ? ' on' : ''));
         dm.dataset.zs = i; dm.style.left = at01(st.t) * 100 + '%';
-        dm.title = `Step ${i + 2} at ${fmt(st.t)}: click to edit it, drag to move it`;
+        dm.title = `Step ${i + 2}`;
         b.append(dm);
       });
     }
@@ -1035,7 +1035,7 @@ export function createFx(ctx) {
   function pointEl(i, left, v, title) {
     const d = h('div', 'trk-pt');
     d.dataset.pt = i; d.style.left = left + '%'; d.style.top = (1 - v / 2) * 100 + '%';
-    d.title = title + ' (drag to move, right-click to remove)';
+    d.title = title + ' (right-click to remove)';
     return d;
   }
   function edgeGrip(k) { const g = h('div', 'trk-eg ' + k); g.dataset.g = k; return g; }
@@ -1063,7 +1063,6 @@ export function createFx(ctx) {
     lane.append(c);
     shades(lane);
     const b = clipBlock('vb');
-    b.title = 'The clip. Drag its ends to trim it. Crop, fades and speed are in Effects.';
     b.append(h('span', 'trk-label', ctx.title()));
     lane.append(b);
     for (const z of pool('z')) lane.append(block(z));
@@ -1077,7 +1076,7 @@ export function createFx(ctx) {
     const row = h('div', 'trow c' + (g.mute ? ' muted' : '') + (cut ? ' cut' : '') + (cut && cut.free ? ' free' : ''));
     row.dataset.kind = 'c'; row.dataset.key = g.key;
     const hd = head(`A${i + 1}`, g.name);
-    if (cut && cut.free) { const u = h('span', 'trk-unl'); u.append(icoSpan('unlink')); u.title = 'Unlinked from the video: its pieces can slide. Right-click a piece > Link to Video to put it back in step.'; hd.querySelector('.trk-name').after(u); }
+    if (cut && cut.free) { const u = h('span', 'trk-unl'); u.append(icoSpan('unlink')); u.title = 'Unlinked from video'; hd.querySelector('.trk-name').after(u); }
     hd.append(offBtn(g.mute, ['speaker', 'speakerOff'], ['Mute', 'Unmute'], () => ctx.toggleRow(g.key)));
     const lane = h('div', 'trk-l');
     const c = h('canvas', 'trk-wave');
@@ -1087,7 +1086,7 @@ export function createFx(ctx) {
     else {
       const b = clipBlock('ab');
       b.classList.toggle('sel', F.sel === 'clip' || F.sel === 'row:' + g.key);
-      b.title = `${g.name}. Click it for its volume. Double-click to add a volume point, drag points up and down, right-click one to remove it. The razor (C) cuts it.`;
+      b.title = g.name;
       lane.append(b);
     }
     (F.fx.vpts[g.key] || []).forEach(([pt, v], j) => { const d = pointEl(j, pct(M().toOut(pt)), v, `${Math.round(v * 100)}% at ${fmt(pt)}`); lane.append(d); });
@@ -1101,7 +1100,7 @@ export function createFx(ctx) {
     const b = h('div', 'trk-b pc' + (c.free ? ' free' : '') + (F.sel === p.id ? ' sel' : '') + (p.mute ? ' off' : ''));
     b.dataset.id = p.id;
     b.style.left = pct(a) + '%'; b.style.width = Math.max(0.2, wpct(z - a)) + '%';
-    b.title = `${g.name} (${fmt(a)} to ${fmt(z)}). ` + (c.free ? 'Drag it to slide it, drag its ends to shorten it.' : 'Drag its ends to shorten it. Right-click > Unlink from Video to slide it.');
+    b.title = `${g.name} (${fmt(a)} to ${fmt(z)})`;
     b.append(edgeGrip('s'), edgeGrip('e'));
     return b;
   }
@@ -1685,7 +1684,6 @@ export function createFx(ctx) {
       if (fade || (id === 'fx:crop' && (F.fx.crop || F.tool === 'crop')) || (id === 'fx:draw' && F.tool === 'draw')) b.classList.add('on');
       if (id.startsWith('text:')) b.append(h('span', 'as-sample', label));
       else { b.append(icoSpan(look === 'shape' ? 'shape' : look), h('span', 'as-name', label)); if (look === 'shape') b.dataset.shape = id.slice(6); }
-      b.title = id.startsWith('fade:') ? (fade ? 'On: click for its settings' : 'Half a second, picture and sound') : 'Click to add at the playhead';
       if (/^(text|shape|fx:(speed|zoom|blur))/.test(id)) {
         b.draggable = true;
         b.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-ct-asset', id); e.dataTransfer.effectAllowed = 'copy'; });
@@ -1723,7 +1721,6 @@ export function createFx(ctx) {
       const lk = h('button', 'btn sm ghost', c.free ? 'Link to Video' : 'Unlink from Video');
       lk.onclick = () => setLinked(l.ckey, c.free);
       const rs = h('button', 'btn sm ghost', 'Restore Whole Row');
-      rs.title = `Undo every cut on ${rowName(l.ckey)}`;
       rs.onclick = () => restoreRow(l.ckey);
       r.append(lk, rs, iconBtn('trash', 'Delete (Del)', () => remove(l.id)));
       box.append(r);
@@ -1856,10 +1853,10 @@ export function createFx(ctx) {
     const stageRow = (i, label, t) => {
       const r = h('div', 'fx-zstep' + (cur === i ? ' on' : ''));
       const go = h('button', 'fx-zgo', label);
-      go.title = 'Show this stage (the box on the video then changes it)';
+      go.title = 'Show';
       go.onclick = () => { ctx.seekTo(i < 0 ? Math.min(l.end - 0.01, l.start + l.ein + 0.01) : Math.min(l.end - 0.01, l.steps[i].t + l.steps[i].ease)); bump(); renderAll(); };
       r.append(go, h('span', 'fx-pval', `${Math.round(1 / (i < 0 ? l.box.w : l.steps[i].box.w) * 10) / 10}x  ·  ${fmt(t)}`));
-      if (i >= 0) r.append(iconBtn('trash', 'Remove this step', () => { l.steps.splice(i, 1); if (!l.steps.length) delete l.steps; changed(); }));
+      if (i >= 0) r.append(iconBtn('trash', 'Remove', () => { l.steps.splice(i, 1); if (!l.steps.length) delete l.steps; changed(); }));
       list.append(r);
       if (i >= 0 && cur === i) rangeRow(list, 'Ease', l.steps[i].ease * 10, 0, 30, v => { l.steps[i].ease = v / 10; }, '', s);
     };
@@ -1867,7 +1864,6 @@ export function createFx(ctx) {
     (l.steps || []).forEach((st, i) => stageRow(i, `Step ${i + 2}`, st.t));
     box.append(list);
     const r = h('div', 'fx-prow'), add = h('button', 'btn sm ghost', 'Add Step at Playhead');
-    add.title = 'Zoom in further from here (then drag its box on the video)';
     add.onclick = () => addZoomStep(l);
     r.append(add); box.append(r);
   }
@@ -1885,7 +1881,7 @@ export function createFx(ctx) {
     chipRow(box, 'Aspect', CROPS, F.cropAspect, v => cropPreset(v));
     const b = F.draft || F.fx.crop, src = info();
     const r0 = h('div', 'fx-prow');
-    const lock = iconBtn(F.cropLock ? 'lock' : 'unlock', F.cropLock ? 'Shape locked: corners and sides keep it (hold Shift to change it freely)' : 'Lock the shape (or hold Shift while dragging)', () => { F.cropLock = !F.cropLock; if (!F.cropLock) F.cropAspect = 0; bump(); renderAll(); });
+    const lock = iconBtn(F.cropLock ? 'lock' : 'unlock', F.cropLock ? 'Unlock shape' : 'Lock shape (or hold Shift)', () => { F.cropLock = !F.cropLock; if (!F.cropLock) F.cropAspect = 0; bump(); renderAll(); });
     lock.classList.toggle('on', F.cropLock);
     r0.append(h('span', 'fx-plabel', 'Lock'), lock, h('span', 'fx-pval wide', b ? `${even(b.w * (src.width || 0))} x ${even(b.h * (src.height || 0))}` : `${src.width || 0} x ${src.height || 0} (no crop)`));
     box.append(r0);

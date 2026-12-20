@@ -10,7 +10,7 @@ const { launch, checker, bigLibrary } = require('./helpers');
     const { w } = run;
     const b = await w.$eval('.clip >> nth=0', e => { const x = e.getBoundingClientRect(); return { x: x.x + x.width / 2, y: x.y + x.height / 2 }; });
     await w.mouse.move(b.x, b.y); await w.waitForTimeout(800);
-    check(await w.$eval('.clip >> nth=0', e => [...e.querySelectorAll('.hbtn')].map(x => x.innerText.trim()).join('|')) === 'Trim|Copy Video', 'card buttons');
+    check(await w.$eval('.clip >> nth=0', e => [...e.querySelectorAll('.hbtn')].map(x => (x.title || x.dataset.tip || '').split(' (')[0]).join('|')) === 'Trim|Copy Video', 'card buttons');
     const lens = await w.$$eval('#libgrid .clip', els => els.map(e => [e._clip.name, e.querySelector('.cdur').textContent]));
     check(lens.every(([n, l]) => /^\d+:\d\d$/.test(l)), 'every card shows its length', lens.filter(([n, l]) => !/^\d+:\d\d$/.test(l)));
     check(await w.$$eval('#libgrid .clip', els => els.every(e => e.querySelector('.cfile').textContent === e._clip.name && e._clip.name)), 'every card shows its file name');
@@ -19,7 +19,7 @@ const { launch, checker, bigLibrary } = require('./helpers');
     // right-click menu and rename
     await w.mouse.click(b.x, b.y, { button: 'right' }); await w.waitForTimeout(300);
     const menu = await w.$$eval('#ctxmenu button', els => els.map(e => e.innerText));
-    check(menu.join('|') === 'Copy Video|Edit|Rename|Show in Folder|Delete', 'right-click menu', menu);
+    check(menu.join('|') === 'Copy Video|Edit|Rename|Add to Favorites|Show in Folder|Delete', 'right-click menu', menu);
     await w.click('#ctxmenu >> text=Rename'); await w.waitForTimeout(300);
     await w.fill('.modal-in', 'Best clip'); await w.keyboard.press('Enter'); await w.waitForTimeout(800);
     check(await w.$eval('.clip >> nth=0', e => e.querySelector('.ctitle').textContent) === 'Best clip', 'rename from the menu');
@@ -107,6 +107,35 @@ const { launch, checker, bigLibrary } = require('./helpers');
     await w.click('#navback'); await w.waitForTimeout(600);
     check(await w.$eval('#qt', e => e.hidden), 'back skips closed clips');
 
+    // the mouse's back and forward buttons: Forward opens the clip you went back from again
+    const side = b => w.evaluate(b => { const o = { button: b, bubbles: true, cancelable: true }; document.body.dispatchEvent(new MouseEvent('mousedown', o)); document.body.dispatchEvent(new MouseEvent('mouseup', o)); }, b);
+    const at = () => w.evaluate(() => window.qtActivePath());
+    const arrows = () => w.evaluate(() => [!$('navback').disabled, !$('navfwd').disabled].join());
+    await w.click('.game:has-text("All clips")'); await w.waitForTimeout(400);
+    const name = () => w.$eval('#libname', e => e.textContent);
+    await w.click('.game:has-text("Destiny 2")'); await w.waitForTimeout(400);
+    await w.click('#libgrid .clip >> nth=0'); await w.waitForSelector('#qt.on'); await w.waitForTimeout(800);
+    await w.click('#qtcliplist .clip:not(.on) >> nth=0'); await w.waitForTimeout(1000);
+    const left = await at();
+    check(await arrows() === 'true,false', 'in a clip only Back is on', await arrows());
+    await side(3); await w.waitForTimeout(700);
+    check(await at() === null && await name() === 'Destiny 2' && await arrows() === 'true,true', 'the mouse back button leaves the clip', [await at(), await arrows()]);
+    await side(4); await w.waitForTimeout(1200);
+    check(await at() === left && await w.$eval('#qt', e => e.classList.contains('on')) && await arrows() === 'true,false', 'the mouse forward button opens that clip again', [await at(), left, await arrows()]);
+    await side(3); await w.waitForTimeout(700); await side(3); await w.waitForTimeout(700);
+    check(await w.evaluate(() => L.game) === 'all', 'back twice: All clips');
+    await side(4); await w.waitForTimeout(700);
+    check(await at() === null && await name() === 'Destiny 2', 'forward once: the game', await name());
+    await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('nav', 'forward')); await w.waitForTimeout(1200);
+    check(await at() === left, 'forward again (as Windows sends it): the clip', await at());
+    await side(4); await w.waitForTimeout(500);
+    check(await at() === left, 'nothing further forward');
+    // renamed meanwhile, it still opens; gone from the library, Forward is off
+    await side(3); await w.waitForTimeout(700);
+    check(await w.evaluate(p => { const c = L.data.clips.find(x => x.path === p), q = p + '.x.mp4'; clipMoved({ from: p, to: q, name: 'x.mp4', url: c.url }); const ok = navClip(H.list[H.i + 1].clip) === c && navNext(1) > 0; clipMoved({ from: q, to: p, name: p.split(/[\\/]/).pop(), url: c.url }); return ok; }, left), 'a renamed clip is still the next step');
+    check(await w.evaluate(p => { const all = L.data.clips; L.data.clips = all.filter(x => x.path !== p); const n = navNext(1); L.data.clips = all; return n; }, left) === -1, 'a deleted clip is not');
+    await w.click('.game.home'); await w.waitForTimeout(500);
+
     // dragging a card out: main starts a drag with the clip's file (untouched clip: the clip itself)
     await run.app.evaluate(({ BrowserWindow }) => { const wc = BrowserWindow.getAllWindows()[0].webContents; global.__drags = []; wc.startDrag = o => global.__drags.push(o.file); });
     await w.evaluate(() => { const el = [...document.querySelectorAll('#libgrid .clip')].find(x => !x._clip.edit && !x._clip.title); el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true })); window.__dragged = el._clip.path; });
@@ -123,7 +152,7 @@ const { launch, checker, bigLibrary } = require('./helpers');
     check(await w.evaluate(() => [...document.querySelectorAll('#libgrid .clip')].every(x => window.__cards.includes(x))) && before2 > 0, 'clicking All clips again leaves the cards alone');
 
     // settings is an overlay; Escape closes it
-    await w.click('#appmenu'); await w.waitForTimeout(200); await w.hover('#ctxmenu >> text=File'); await w.waitForTimeout(200); await w.click('#ctxsub >> text=Settings'); await w.waitForTimeout(500);
+    await w.click('#appmenu'); await w.waitForTimeout(200); check(await w.$eval('#ctxmenu > button', e => e.innerText.startsWith('Settings')), 'Settings is first in the menu'); await w.click('#ctxmenu >> text=Settings'); await w.waitForTimeout(500);
     check(await w.$eval('#setov', e => !e.hidden && /Clip folders/.test(e.textContent)), 'settings overlay');
     await w.keyboard.press('Escape'); await w.waitForTimeout(400);
     check(await w.$eval('#setov', e => e.hidden), 'Escape closes settings');

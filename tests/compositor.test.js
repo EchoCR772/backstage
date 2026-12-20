@@ -11,7 +11,7 @@ const { check, done } = checker('compositor');
 const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
 const TMP = path.join(OUT, 'compositor');
 
-const size = f => execFileSync(FF.replace(/ffmpeg$/, 'ffprobe'), ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f]).toString().trim().split(',').map(Number);
+const size = f => { const m = String(require('child_process').spawnSync(FF, ['-hide_banner', '-i', f]).stderr).match(/Video:.*? (\d+)x(\d+)/); return m ? [+m[1], +m[2]] : [0, 0]; };
 // PSNR (rgb) of picture a against b cropped (x, y, w, h in 0..1 of b) and scaled to a's size
 function psnrOf(a, b, crop) {
   const [w, h] = size(a);
