@@ -6,8 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT } = require('./helpers');
-const FF = '/usr/bin/ffmpeg';
+const { launch, checker, gopLibrary, OUT, FF } = require('./helpers');
 
 // an Encore recording: Full mix, Microphone and four app tracks
 function encoreClip(file) {

@@ -3,10 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT, FIX } = require('./helpers');
-const FFPROBE = fs.existsSync('/usr/bin/ffprobe') ? '/usr/bin/ffprobe' : null;
-const probe = f => JSON.parse(execFileSync(FFPROBE, ['-v', 'error', '-count_packets', '-show_entries', 'stream=codec_type,nb_read_packets:stream_tags=handler_name:format=duration', '-of', 'json', f]).toString());
-const cleanDecode = f => { try { execFileSync('/usr/bin/ffmpeg', ['-v', 'error', '-i', f, '-f', 'null', '-'], { stdio: 'pipe' }); return ''; } catch (e) { return String(e.stderr).slice(0, 300); } };
+const { launch, checker, gopLibrary, OUT, FIX, FF, probe } = require('./helpers');
+
+const probeAll = f => probe(f, { packets: true });
+const cleanDecode = f => { try { execFileSync(FF, ['-v', 'error', '-i', f, '-f', 'null', '-'], { stdio: 'pipe' }); return ''; } catch (e) { return String(e.stderr).slice(0, 300); } };
 
 (async () => {
   const { check, done } = checker('export');
@@ -38,8 +38,8 @@ const cleanDecode = f => { try { execFileSync('/usr/bin/ffmpeg', ['-v', 'error',
     await setTrim('2.5', '9.3');
     const r1 = await w.evaluate(() => T.qtExport({ path: window.qtActivePath(), start: 2.5, end: 9.3, as: 'video', dest: 'save', audio: {} }));
     check(r1.ok && r1.smart, 'smart cut was used', r1);
-    if (r1.ok && FFPROBE) {
-      const p = probe(r1.out);
+    if (r1.ok) {
+      const p = probeAll(r1.out);
       const v = p.streams.find(s => s.codec_type === 'video'), a = p.streams.filter(s => s.codec_type === 'audio');
       check(+v.nb_read_packets === 204, 'smart cut has exactly the frames of the trim', v.nb_read_packets);
       check(Math.abs(+p.format.duration - 6.8) < 0.08, 'length', p.format.duration);
@@ -72,7 +72,7 @@ const cleanDecode = f => { try { execFileSync('/usr/bin/ffmpeg', ['-v', 'error',
     // Replace original on the Discord clip: tracks, Discord info, dates and the name stay
     await w.click('.clip:has(.csrc.discord)'); await w.waitForSelector('#qt.on'); await w.waitForTimeout(1500);
     await w.click('#qttitle'); await w.fill('#qttitlein', 'Keeper'); await w.press('#qttitlein', 'Enter'); await w.waitForTimeout(500);
-    const before = FFPROBE ? probe(dcClip) : null;
+    const before = probeAll(dcClip);
     await setTrim('1', '5');
     await w.click('#qtsavemenu'); await w.waitForTimeout(200);
     await w.click('#ctxmenu >> text=Replace original');
@@ -81,8 +81,8 @@ const cleanDecode = f => { try { execFileSync('/usr/bin/ffmpeg', ['-v', 'error',
     await w.click('.modal-ov.on .mbtn.danger');
     await waitStatus(/Original replaced|Couldn't/);
     check(/Original replaced/.test(await statusText()), 'replaced', await statusText());
-    if (FFPROBE) {
-      const p = probe(dcClip);
+    {
+      const p = probeAll(dcClip);
       check(Math.abs(+p.format.duration - 4) < 0.1, 'new length', p.format.duration);
       const tags = s => s.streams.filter(x => x.codec_type === 'audio').map(x => (x.tags || {}).handler_name).join(',');
       check(tags(p) === tags(before), 'every audio track kept with its label', [tags(before), tags(p)]);

@@ -6,13 +6,13 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { launch, checker, openDiscordClip, ROOT, OUT, LIB } = require('./helpers');
+const { launch, checker, openDiscordClip, ROOT, OUT, LIB, FF } = require('./helpers');
 
 (async () => {
   const { check, done } = checker('cards');
   const dir = path.join(OUT, 'shapelib', 'nv'), wide = path.join(dir, 'Peak', 'Peak 2026.10.30 - 20.00.00.01.DVR.mp4'), tall = path.join(dir, 'Peak', 'Peak 2026.10.30 - 21.00.00.01.DVR.mp4');
   fs.mkdirSync(path.dirname(wide), { recursive: true });
-  const ff = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : require(path.join(ROOT, 'node_modules', 'ffmpeg-static'));
+  const ff = FF;
   for (const [f, size] of [[wide, '860x360'], [tall, '360x640']]) if (!fs.existsSync(f)) execFileSync(ff, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=30:duration=3`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', f]);
   const run = await launch({ name: 'cards', library: [...LIB, dir] });
   try {

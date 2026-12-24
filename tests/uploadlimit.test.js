@@ -5,10 +5,9 @@
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT } = require('./helpers');
+const { launch, checker, gopLibrary, OUT, FF } = require('./helpers');
 const { check, done } = checker('uploadlimit');
 
-const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
 const MB = 1048576;
 
 (async () => {

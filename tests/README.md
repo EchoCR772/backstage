@@ -1,7 +1,7 @@
 # Tests
 
 End-to-end tests that drive the real app with Playwright against a small fake clip library.
-They run in a Linux container (the cloud workspace), headless under xvfb.
+They run in a Linux container (the cloud workspace), headless under xvfb, or on Windows as they are.
 
 ## Setup (once per workspace)
 - Copy the project (main.js, preload.js, package.json, renderer/, tools/, tests/, build/icon.png) and run `npm install`.
@@ -13,6 +13,7 @@ NODE_PATH=$(npm root -g) xvfb-run -a node tests/run.js           # everything
 NODE_PATH=$(npm root -g) xvfb-run -a node tests/run.js overlay   # one test
 NODE_PATH=$(npm root -g) xvfb-run -a node tests/run.js --gpu     # overlay also with software WebGPU
 ```
+On Windows the same without `xvfb-run -a` (Playwright on NODE_PATH; the full suite takes about 8.5 minutes).
 Each test prints PASS/FAIL with the checks that failed. Profiles, exports and the big scrolling
 library are created in `tests/out/` (ignored by git).
 
@@ -43,7 +44,9 @@ screen too, without focus or sound, and leaves the clipboard alone.
 - `delete.test.js`: deleting clips and empty folders.
 - `style-snapshot.js`: not a pass/fail test; records computed styles in 11 states so a CSS cleanup can be proven to change nothing (`--compare a.json b.json`).
 
-On Linux the bundled ffmpeg-static build crashes reading MPEG-TS (used by smart cut), so the tests point the app at the system ffmpeg (`BACKSTAGE_FFMPEG=/usr/bin/ffmpeg`, set in helpers.js; `apt install ffmpeg` if missing). ffprobe is used by export.test.js. The Windows build has no such problem.
+On Linux the bundled ffmpeg-static build crashes reading MPEG-TS (used by smart cut), so the tests point the app at the system ffmpeg (`BACKSTAGE_FFMPEG=/usr/bin/ffmpeg`, set in helpers.js; `apt install ffmpeg` if missing). The Windows build has no such problem. Tests make and check files with helpers.js's `FF` (BACKSTAGE_FFMPEG, else /usr/bin/ffmpeg, else ffmpeg-static) and `probe(file, { packets })`, which gives the parts of ffprobe's JSON the tests use from ffmpeg's own output, so no ffprobe is needed.
+
+Before committing: `node tools/check-files.js` (no embedded C2PA or other provenance metadata in images, videos or other binaries).
 
 ## Fixtures (`fixtures/`)
 - `nv/`: NVIDIA-style per-game folders (Instant Replay `.DVR` names, a `Clips` subfolder, `peak.exe` exe-named folder, "Call of Duty  Black Ops 6" double-space name).

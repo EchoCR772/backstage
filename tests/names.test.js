@@ -6,10 +6,9 @@
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, ROOT, OUT, FIX } = require('./helpers');
+const { launch, checker, gopLibrary, ROOT, OUT, FIX, FF } = require('./helpers');
 const { check, done } = checker('names');
 
-const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : require(path.join(ROOT, 'node_modules', 'ffmpeg-static'));
 const tagsOf = f => Object.fromEntries(execFileSync(FF, ['-v', 'error', '-i', f, '-f', 'ffmetadata', '-']).toString().split(/\r?\n/).map(l => l.match(/^([^;=]+)=(.*)$/)).filter(Boolean).map(m => [m[1], m[2].replace(/\\(.)/g, '$1')]));
 
 (async () => {

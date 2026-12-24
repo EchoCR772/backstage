@@ -6,6 +6,39 @@ const fs = require('fs');
 
 const ROOT = path.resolve(__dirname, '..');
 const OUT = path.join(__dirname, 'out');
+// ffmpeg for making and checking files: the system one where there is one (Linux: ffmpeg-static's build
+// crashes on MPEG-TS), else the app's own. No ffprobe is needed: probe() reads what ffmpeg prints.
+const FF = process.env.BACKSTAGE_FFMPEG || (fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : require(path.join(ROOT, 'node_modules', 'ffmpeg-static')));
+// the parts of ffprobe's JSON the tests use: format.duration, and per stream codec_type, width, height,
+// tags.handler_name and (packets: true) nb_read_packets
+function probe(f, { packets = false } = {}) {
+  const { spawnSync } = require('child_process');
+  const err = String(spawnSync(FF, ['-hide_banner', '-i', f], { maxBuffer: 1 << 26 }).stderr);
+  if (!/Input #0/.test(err)) throw new Error('ffmpeg could not read ' + f + ': ' + err.trim().split(/\r?\n/).pop());
+  const d = err.match(/Duration: (\d+):(\d+):([\d.]+)/);
+  const streams = [];
+  let cur = null;
+  for (const l of err.split(/\r?\n/)) {
+    const m = l.match(/^\s*Stream #0:(\d+)\S*: (Video|Audio|Subtitle|Data|Attachment): (.*)$/);
+    if (m) {
+      const wh = m[2] === 'Video' && m[3].match(/, (\d{2,5})x(\d{2,5})\b/);
+      cur = { index: +m[1], codec_type: m[2].toLowerCase(), tags: {} };
+      if (wh) { cur.width = +wh[1]; cur.height = +wh[2]; }
+      streams.push(cur);
+      continue;
+    }
+    const t = cur && l.match(/^\s{6,}([A-Za-z_]+)\s*: (.*)$/);
+    if (t) cur.tags[t[1]] = t[2];
+    else if (/^\s{0,3}\S/.test(l)) cur = null;
+  }
+  if (packets) {
+    const out = String(require('child_process').execFileSync(FF, ['-v', 'error', '-i', f, '-map', '0', '-c', 'copy', '-f', 'framecrc', '-'], { maxBuffer: 1 << 28 }));
+    const n = {};
+    for (const l of out.split(/\r?\n/)) { const m = l.match(/^\s*(\d+),/); if (m) n[m[1]] = (n[m[1]] || 0) + 1; }
+    for (const s of streams) s.nb_read_packets = String(n[s.index] || 0);
+  }
+  return { streams, format: { duration: d ? String(+d[1] * 3600 + +d[2] * 60 + +d[3]) : 'N/A' } };
+}
 const FIX = path.join(__dirname, 'fixtures');
 const LIB = [path.join(FIX, 'nv'), path.join(FIX, 'dc')];
 
@@ -30,8 +63,7 @@ function gopLibrary() {
   const f = path.join(dir, 'Deadlock 2026.10.20 - 20.10.10.01.DVR.mp4');
   if (!fs.existsSync(f)) {
     fs.mkdirSync(dir, { recursive: true });
-    const ff = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : require(path.join(ROOT, 'node_modules', 'ffmpeg-static'));
-    require('child_process').execFileSync(ff, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=12',
+    require('child_process').execFileSync(FF, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=12',
       '-f', 'lavfi', '-i', 'sine=f=440:d=12', '-f', 'lavfi', '-i', 'sine=f=880:d=12', '-map', '0', '-map', '1', '-map', '2',
       '-c:v', 'libx264', '-g', '30', '-bf', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-metadata:s:a:0', 'handler_name=SoundHandle', '-metadata:s:a:1', 'handler_name=SoundHandle', f]);
   }
@@ -115,4 +147,4 @@ async function openDiscordClip(w) {
   await w.waitForTimeout(1200);
 }
 
-module.exports = { ROOT, OUT, FIX, LIB, bigLibrary, gopLibrary, launch, placeWindow, checker, openDiscordClip };
+module.exports = { ROOT, OUT, FF, probe, FIX, LIB, bigLibrary, gopLibrary, launch, placeWindow, checker, openDiscordClip };

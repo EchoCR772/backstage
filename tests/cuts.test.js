@@ -4,8 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary } = require('./helpers');
-const FF = '/usr/bin/ffmpeg';
+const { launch, checker, gopLibrary, FF } = require('./helpers');
 // loudness (dB) of 0.8 s of a file's sound from t
 function level(f, t) {
   const out = require('child_process').spawnSync(FF, ['-hide_banner', '-ss', String(t), '-t', '0.8', '-i', f, '-af', 'volumedetect', '-f', 'null', '-']).stderr.toString();

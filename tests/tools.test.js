@@ -4,8 +4,7 @@
 // scrolling opens the card).
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
-const { launch, checker, gopLibrary, bigLibrary, OUT } = require('./helpers');
-const FF = '/usr/bin/ffmpeg';
+const { launch, checker, gopLibrary, bigLibrary, OUT, FF } = require('./helpers');
 function level(f, t) {
   const out = spawnSync(FF, ['-hide_banner', '-ss', String(t), '-t', '0.8', '-i', f, '-af', 'volumedetect', '-f', 'null', '-']).stderr.toString();
   const m = /mean_volume: (-?[\d.]+|-inf) dB/.exec(out);

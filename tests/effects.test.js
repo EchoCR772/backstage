@@ -6,9 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT } = require('./helpers');
-const FF = '/usr/bin/ffmpeg', FP = '/usr/bin/ffprobe';
-const probe = f => JSON.parse(execFileSync(FP, ['-v', 'error', '-show_entries', 'stream=codec_type,width,height:format=duration', '-of', 'json', f]).toString());
+const { launch, checker, gopLibrary, OUT, FF, probe } = require('./helpers');
 const clean = f => { try { execFileSync(FF, ['-v', 'error', '-i', f, '-f', 'null', '-'], { stdio: 'pipe' }); return ''; } catch (e) { return String(e.stderr).slice(0, 300); } };
 const pixel = (f, t, x, y) => { const b = execFileSync(FF, ['-v', 'error', '-ss', String(t), '-i', f, '-frames:v', '1', '-vf', `format=rgb24,crop=1:1:${x}:${y}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']); return [...b.subarray(0, 3)]; };
 

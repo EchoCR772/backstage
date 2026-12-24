@@ -4,10 +4,9 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
-const { launch, checker, gopLibrary } = require('./helpers');
-const FF = '/usr/bin/ffmpeg';
+const { launch, checker, gopLibrary, FF, probe } = require('./helpers');
 
-const dur = f => +execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).toString().trim();
+const dur = f => +probe(f).format.duration;
 // loudness of one tone (dB; about -91 when it isn't there)
 const level = (file, hz) => {
   const r = spawnSync(FF, ['-hide_banner', '-i', file, '-map', '0:a:0', '-af', `bandpass=f=${hz}:width_type=h:w=40,bandpass=f=${hz}:width_type=h:w=40,bandpass=f=${hz}:width_type=h:w=40,volumedetect`, '-f', 'null', '-'], { encoding: 'utf8' });
@@ -42,7 +41,7 @@ const level = (file, hz) => {
     check(r2.ok && Math.abs(dur(r2.out) - 6) < 0.15, '2× export is 6 s', r2.ok ? dur(r2.out) : r2.error);
     if (r2.ok) {
       check(level(r2.out, 440) > -40 && level(r2.out, 1760) < level(r2.out, 440) - 25, '2×: still 440 Hz (not shifted up to 880/1760)', { a440: level(r2.out, 440), a1760: level(r2.out, 1760) });
-      const frames = +execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-select_streams', 'v', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', r2.out]).toString().trim();
+      const frames = +probe(r2.out, { packets: true }).streams.find(x => x.codec_type === 'video').nb_read_packets;
       check(Math.abs(frames - 180) <= 3, '2×: the frame rate stays 30 fps (frames skipped)', frames);
     }
     const r5 = await exp(0.5);

@@ -5,10 +5,9 @@
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT } = require('./helpers');
+const { launch, checker, gopLibrary, OUT, FF } = require('./helpers');
 const { check, done } = checker('compositor');
 
-const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
 const TMP = path.join(OUT, 'compositor');
 
 const size = f => { const m = String(require('child_process').spawnSync(FF, ['-hide_banner', '-i', f]).stderr).match(/Video:.*? (\d+)x(\d+)/); return m ? [+m[1], +m[2]] : [0, 0]; };

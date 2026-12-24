@@ -6,11 +6,10 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFileSync, spawn } = require('child_process');
-const { launch, checker, gopLibrary, OUT, FIX, ROOT } = require('./helpers');
+const { launch, checker, gopLibrary, OUT, FIX, ROOT, FF } = require('./helpers');
 const { check, done } = checker('renames');
 
 const WIN = process.platform === 'win32';
-const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : require(path.join(ROOT, 'node_modules', 'ffmpeg-static'));
 const md5 = f => crypto.createHash('md5').update(fs.readFileSync(f)).digest('hex');
 const secs = f => Math.round(fs.statSync(f).mtimeMs / 1000);
 

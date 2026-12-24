@@ -4,10 +4,9 @@
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT } = require('./helpers');
+const { launch, checker, gopLibrary, OUT, FF } = require('./helpers');
 const { check, done } = checker('exegroup');
 
-const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
 
 // Discord's list as main.js keeps it (games.json, format 2): id, icon, programs joined with |, names
 const LIST = { v: 2, games: [

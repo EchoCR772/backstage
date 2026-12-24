@@ -4,8 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { launch, checker, OUT } = require('./helpers');
-const FF = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : null;
+const { launch, checker, OUT, FF, probe } = require('./helpers');
 
 const TONE = { 'Full mix': 440, Microphone: 1000, 'Desktop audio': 300, Spotify: 600, 'Microsoft Edge': 800 };
 function make(file, tracks, comment) {
@@ -26,7 +25,7 @@ const level = (file, hz) => {
   const m = String(r.stderr).match(/mean_volume: (-?[\d.]+) dB/);
   return m ? +m[1] : -99;
 };
-const audioCount = f => execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', f]).toString().trim().split(/\s+/).filter(Boolean).length;
+const audioCount = f => probe(f).streams.filter(x => x.codec_type === 'audio').length;
 
 (async () => {
   const { check, done } = checker('encore');

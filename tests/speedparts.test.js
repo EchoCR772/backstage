@@ -5,12 +5,11 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
-const { launch, checker, gopLibrary, OUT } = require('./helpers');
+const { launch, checker, gopLibrary, OUT, FF, probe } = require('./helpers');
 const TimeMap = require('../renderer/timemap.js');
-const FF = '/usr/bin/ffmpeg';
 
-const dur = f => +execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).toString().trim();
-const frames = f => +execFileSync('/usr/bin/ffprobe', ['-v', 'error', '-select_streams', 'v', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', f]).toString().trim();
+const dur = f => +probe(f).format.duration;
+const frames = f => +probe(f, { packets: true }).streams.find(x => x.codec_type === 'video').nb_read_packets;
 // loudness (dB) of a stretch of a file, optionally of one tone
 const level = (file, from, len, hz) => {
   const bp = hz ? `bandpass=f=${hz}:width_type=h:w=40,bandpass=f=${hz}:width_type=h:w=40,bandpass=f=${hz}:width_type=h:w=40,` : '';
