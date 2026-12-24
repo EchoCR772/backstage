@@ -80,6 +80,8 @@ const secs = f => Math.round(fs.statSync(f).mtimeMs / 1000);
   let holder = null;
   try {
     const before = tree().sort(), sumsBefore = sums(), K = Object.fromEntries(Object.entries({ ...F, meta, enc, copied }).map(([a, f]) => [a, k(f)]));
+    // the app asks by itself (1.5 s after the library loads, reading the setting then: wait for it, so switching the setting below can't land in between)
+    await w.waitForSelector('.modal .nameslist', { timeout: 15000 });
     // ---- a Discord clip with Discord's info gets its name through the app (its key comes from that info)
     await w.evaluate(() => T.settingsSet({ renameFiles: false }));
     await w.evaluate(p => T.renameClip(p, 'Raid'), meta);
@@ -87,8 +89,7 @@ const secs = f => Math.round(fs.statSync(f).mtimeMs / 1000);
     await w.evaluate(() => T.settingsSet({ renameFiles: true }));
     await reload();
     const was = await facts();
-    // the app asks by itself, perhaps before that name was given: closed without an answer, it asks again with the full list
-    await w.waitForSelector('.modal .nameslist', { timeout: 15000 });
+    // closed without an answer, it asks again with the full list
     await w.keyboard.press('Escape'); await w.waitForSelector('.modal-ov', { state: 'detached' });
     await w.evaluate(() => { namesQuestion(); });
 

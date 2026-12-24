@@ -2131,8 +2131,8 @@ async function trashClips(list) {
       ? (n === 1 ? `The clip (${size}) will be permanently deleted.` : `${n} clips (${size}) will be permanently deleted.`)
       : (n === 1 ? `This moves the clip (${size}) to the Recycle Bin, so you can still get it back.` : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`),
   }))) return;
-  const paths = list.map(c => c.path);
-  if (window.qtCloseTabsFor) await window.qtCloseTabsFor(paths, []);
+  if (window.qtCloseTabsFor) await window.qtCloseTabsFor(list.map(c => c.path), []);
+  const paths = list.map(c => c.path); // (after closing: a clip renamed in the editor gets its new file name then)
   afterTrash(await T.libTrash(paths, true), n === 1 ? 'the clip' : `${n} clips`);
 }
 
@@ -2147,6 +2147,9 @@ function gameMenu(e, g) {
     const parts = c.path.slice(root.length + 1).split(/[\\/]/);
     if (parts.length > 1) dirs.add(root + sep + parts[0]); else loose++;
   }
+  // a folder that also holds another game's clips, or one of the clip folders, isn't this game's to delete
+  const under = (d, p) => String(p).toLowerCase().startsWith(d.toLowerCase() + (d.includes('\\') ? '\\' : '/'));
+  const shared = [...dirs].some(d => L.data.clips.some(c => c.game !== g.key && under(d, c.path)) || L.data.folders.some(f => samePathR(f.path, d) || under(d, f.path)));
   const items = [];
   if (dirs.size) items.push({ icon: 'folder', text: dirs.size > 1 ? 'Open folders' : 'Open folder', run: () => { for (const d of dirs) T.libAction('reveal-folder', d); } });
   items.push({ icon: 'check', text: `Select all ${clips.length} clips`, run: () => {
@@ -2154,7 +2157,7 @@ function gameMenu(e, g) {
     selectAll();
   } });
   items.push('-');
-  if (dirs.size && !loose) {
+  if (dirs.size && !loose && !shared) {
     items.push({ icon: 'trash', cls: 'danger', text: `Delete folder${dirs.size > 1 ? 's' : ''}`, run: async () => {
       const st = await T.libFolderStats([...dirs]);
       if (!st.ok) return libToast(st.error, 'err');

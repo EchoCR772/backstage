@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('trimmer', {
   qtClose: p => ipcRenderer.invoke('qt-close', p),
   qtWave: (p, dur, buckets, tracks) => ipcRenderer.invoke('qt-wave', p, dur, buckets, tracks),
   qtEdit: (p, e) => ipcRenderer.invoke('qt-edit', p, e),
+  qtEditNow: (p, e) => ipcRenderer.sendSync('qt-edit-now', p, e), // the window is closing
   qtExport: o => ipcRenderer.invoke('qt-export', o),
   qtReplace: o => ipcRenderer.invoke('qt-replace', o),
   qtPrepare: o => ipcRenderer.invoke('qt-prepare', o),

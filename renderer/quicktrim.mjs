@@ -129,9 +129,10 @@ async function closeTab(tab, quiet) {
   if (Q.exporting && tab === Q.loaded) { T.cancel(); return; }
   const i = Q.tabs.indexOf(tab);
   if (i < 0) return;
-  if (tab === Q.loaded) unload();
+  const away = tab === Q.loaded ? unload() : null;
   Q.tabs.splice(i, 1);
   if (tab === Q.tab) { Q.tab = null; if (!quiet) { showEditor(false); navCommit(); } }
+  if (!quiet) await away; // saved and let go of (a new name is on the file by now)
 }
 // clips about to be deleted: close their tabs first so the files aren't in use
 window.qtCloseTabsFor = async (paths, dirs) => {
@@ -154,6 +155,8 @@ async function load(tab, el) {
   $('qtaudio').replaceChildren();
   clearCanvas($('qtstrip'));
 
+  // (the last clip is put away first when it's still being saved: it may be this one, opened again)
+  if (Q.unsaved) { await Q.away; if (gen !== Q.gen) { el && el.classList.remove('opening'); return; } }
   let r = await T.qtOpen(c.path);
   el && el.classList.remove('opening');
   if (gen !== Q.gen) return;
@@ -276,9 +279,10 @@ async function syncSounds() {
   applyGains();
   buildAudioRows();
 }
-// put the current clip away (switching tabs, closing): its state stays with the tab
+// put the current clip away (switching tabs, closing): its state stays with the tab. Main lets go of the
+// file once the edit is saved, because the file may get its new name then.
 function unload() {
-  const tab = Q.loaded;
+  const tab = Q.loaded, clip = Q.clip;
   Q.gen++;
   pause();
   flushSave();
@@ -286,8 +290,9 @@ function unload() {
   FX.unload();
   if (tab) tab.peaks = Q.peaks;
   closeMedia();
-  if (Q.clip) T.qtClose(Q.clip.path);
+  if (clip) Q.away = Q.unsaved ? Q.saving.then(() => T.qtClose(clip.path)) : T.qtClose(clip.path);
   Q.loaded = null; Q.clip = null; Q.info = null;
+  return Q.away;
 }
 
 function showHead() {
@@ -435,6 +440,9 @@ window.qtCanLeave = canLeave;
 // closing the window with unsaved changes asks too
 let closeOk = false;
 window.addEventListener('beforeunload', e => {
+  // a change from the last moment (its save is still waiting, or drawing its pictures)
+  if (!Q.hold && Q.saveTimer && Q.clip && Q.info) T.qtEditNow(Q.clip.path, editState());
+  else if (Q.unsaved && Q.lastSave) T.qtEditNow(Q.lastSave.clip.path, Q.lastSave.e);
   if (closeOk || !window.qtDirty()) return; // (through window so the tests can close the app)
   e.preventDefault(); e.returnValue = '';
   canLeave().then(ok => { if (ok) { closeOk = true; window.close(); } });
@@ -955,8 +963,8 @@ function pushHistory() {
   Q.snap = s;
   FX.renderTools();
 }
-async function undo() { if (!Q.info) return; await flushSave(); if (!Q.hist.length) return; Q.future.push(Q.snap); applySnap(Q.hist.pop()); }
-async function redo() { if (!Q.info) return; await flushSave(); if (!Q.future.length) return; Q.hist.push(Q.snap); applySnap(Q.future.pop()); }
+function undo() { if (!Q.info) return; flushSave(); if (!Q.hist.length) return; Q.future.push(Q.snap); applySnap(Q.hist.pop()); }
+function redo() { if (!Q.info) return; flushSave(); if (!Q.future.length) return; Q.hist.push(Q.snap); applySnap(Q.future.pop()); }
 function applySnap(s) {
   const o = JSON.parse(s);
   pause();
@@ -983,20 +991,29 @@ function schedulePrepare(ms = 900) {
     T.qtPrepare({ path: Q.clip.path, start: Q.tin, end: Q.tout, audio: audioState() });
   }, ms);
 }
-async function flushSave() {
-  if (!Q.saveTimer || !Q.clip || !Q.info) return;
+// What's saved is the clip as it is right now, even when the editor moves on to another clip meanwhile.
+// Saves run one after another, so an older one never lands on top of a newer one.
+Q.saving = Promise.resolve(); Q.unsaved = 0; Q.lastSave = null;
+function flushSave() {
+  if (!Q.saveTimer || !Q.clip || !Q.info) return Q.saving;
   clearTimeout(Q.saveTimer); Q.saveTimer = null;
   const clip = Q.clip, hold = Q.hold;
   // the undo step is the state right now: a stroke started while the pictures below are being made
   // belongs to the next step (two quick strokes were undone together)
   pushHistory();
-  await FX.rasterize(); // text, pictures, shapes and drawings as PNGs for the export
-  if (hold) { if (Q.clip === clip) showSaveState(); return; } // Edit, not saved yet
-  const e = editState();
-  clip.edit = e;
-  await T.qtEdit(clip.path, e);
-  updateCardEdit(clip);
-  if (Q.clip === clip) refreshListCard(clip);
+  const e = hold ? null : editState();
+  const drawn = FX.rasterize(); // text, pictures, shapes and drawings as PNGs for the export
+  Q.unsaved++;
+  if (!hold) Q.lastSave = { clip, e };
+  Q.saving = Promise.all([drawn, Q.saving]).then(async ([pics]) => {
+    if (hold) { if (Q.clip === clip) showSaveState(); return; } // Edit, not saved yet
+    if (e && e.fx) for (const l of e.fx.layers) if (pics.has(l.id)) Object.assign(l, pics.get(l.id));
+    clip.edit = e;
+    await T.qtEdit(clip.path, e);
+    updateCardEdit(clip);
+    if (Q.clip === clip) refreshListCard(clip);
+  }).catch(err => console.error('saving the edit failed:', err)).finally(() => { if (!--Q.unsaved) Q.lastSave = null; });
+  return Q.saving;
 }
 
 // ---------- audio rows ----------
@@ -1226,7 +1243,8 @@ async function replaceOriginal() {
     ok: 'Replace',
   }))) return;
   const tab = Q.loaded, c = Q.clip;
-  flushSave();
+  await flushSave();
+  if (Q.loaded !== tab) return;
   const start = Q.tin, end = Q.tout;
   // the file can't be in use while it's replaced
   Q.gen++;

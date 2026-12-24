@@ -304,18 +304,20 @@ export function createFx(ctx) {
   }
   const hasVisual = () => !!(F.fx.crop || F.fx.layers.some(l => !vHidden(l)) || F.fx.fades.vin || F.fx.fades.vout);
   // draw every text/picture/shape/drawing at the export's size as a PNG main can burn in
+  // (resolves to each layer's picture by its id: the editor may have moved on to another clip by then)
   async function rasterize() {
-    const o = out();
-    for (const l of F.fx.layers) {
+    const o = out(), layers = F.fx.layers.slice(), pics = new Map();
+    for (const l of layers) {
       if (!OVER.has(l.type)) continue;
       const sig = JSON.stringify([o.w, o.h, l.type, l.text, l.x, l.y, l.size, l.color, l.bold, l.style, l.url, l.w, l.ar, l.shape, l.box, l.x1, l.y1, l.x2, l.y2, l.fill, l.stroke, l.strokes]);
-      if (l.sig === sig && l.png) continue;
+      if (l.sig === sig && l.png) { pics.set(l.id, { png: l.png, sig }); continue; }
       if (l.type === 'image') await imageFor(l.url).ready;
       const c = document.createElement('canvas'); c.width = o.w; c.height = o.h;
       drawLayer(c.getContext('2d'), l, o.w, o.h, o.w / o.h);
       const r = await T.fxPng(c.toDataURL('image/png'));
-      if (r.ok) { l.png = r.name; l.sig = sig; }
+      if (r.ok) { l.png = r.name; l.sig = sig; pics.set(l.id, { png: r.name, sig }); }
     }
+    return pics;
   }
   function changed() { bump(); renderAll(); ctx.changed(); }
 

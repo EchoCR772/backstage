@@ -84,7 +84,9 @@ const { launch, checker, gopLibrary, OUT } = require('./helpers');
     await w.keyboard.press('Control+z'); await w.waitForTimeout(400);
     await stroke(0.7);
     check(await strokes() === 2, 'after Ctrl+Z the next stroke still draws', await strokes());
-    await w.click('#qtundo'); await w.waitForTimeout(300); await w.click('#qtundo'); await w.waitForTimeout(300); await w.click('#qtundo'); await w.waitForTimeout(300);
+    // (picking Draw adds an empty drawing, which is its own undo step only when its short save wait ends before the first stroke does)
+    for (let i = 0; i < 4 && !(await w.$eval('#qtundo', e => e.disabled)); i++) { await w.click('#qtundo'); await w.waitForTimeout(300); }
+    check(await w.$eval('#qtundo', e => e.disabled) && await strokes() === 0, 'undo goes back to before the drawing', await strokes());
     await stroke(0.4);
     check(await strokes() === 1, 'even with everything undone', await strokes());
     await w.keyboard.press('Escape'); await w.keyboard.press('Escape');

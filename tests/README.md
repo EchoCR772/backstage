@@ -42,6 +42,7 @@ screen too, without focus or sound, and leaves the clipboard alone.
 - `menuhover.test.js`: card previews and the right-click menu: the card keeps playing while its menu is open, no other card starts, and the one under the mouse plays once the menu is dismissed.
 - `report.test.js`: Report a Problem and recording software reports against a stand-in server, My Reports replies.
 - `delete.test.js`: deleting clips and empty folders.
+- `safety.test.js`: clips and saved edits in awkward moments, on a library made in tests/out: a name used twice, copies still on the clipboard, folders shared by several games or inside each other, exports over existing files, cancelling, leaving or closing while a clip is being saved, a clip renamed while open, damaged data files, a folder that can't be watched.
 - `style-snapshot.js`: not a pass/fail test; records computed styles in 11 states so a CSS cleanup can be proven to change nothing (`--compare a.json b.json`).
 
 On Linux the bundled ffmpeg-static build crashes reading MPEG-TS (used by smart cut), so the tests point the app at the system ffmpeg (`BACKSTAGE_FFMPEG=/usr/bin/ffmpeg`, set in helpers.js; `apt install ffmpeg` if missing). The Windows build has no such problem. Tests make and check files with helpers.js's `FF` (BACKSTAGE_FFMPEG, else /usr/bin/ffmpeg, else ffmpeg-static) and `probe(file, { packets })`, which gives the parts of ffprobe's JSON the tests use from ffmpeg's own output, so no ffprobe is needed.
