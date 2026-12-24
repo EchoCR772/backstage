@@ -1313,14 +1313,28 @@ function silenceOnScreen() {
 // the Encore card under the mouse is checked first: it's the likeliest to be opened next
 const silenceFirst = c => { if (c && c.origin === 'encore' && c.kind !== 'export' && c.size > 0) T.silenceFirst(c.path); };
 
-// scrolling: no hover effects or previews on the cards sliding under the mouse - they made it stutter
-let scrollIdle = null;
+// scrolling: no hover effects or previews on the cards sliding under the mouse - they made it stutter.
+// The card that's playing keeps playing as long as the mouse is still on it (his report, Dec 20); it keeps
+// the mouse (.pvkeep) so its own hover doesn't end, and stops once the scroll takes it from under the mouse.
+let scrollIdle = null, scrollCheck = 0;
+const previewUnder = () => {
+  const el = preview.el;
+  if (!el || !el.isConnected) return false;
+  const r = el.getBoundingClientRect();
+  return mouseAt.x >= r.left && mouseAt.x < r.right && mouseAt.y >= r.top && mouseAt.y < r.bottom;
+};
+const checkPreview = () => { scrollCheck = 0; if (preview.el && !preview.dragging && !previewUnder()) stopPreview(); };
 $('libscroll').addEventListener('scroll', () => {
   const g = $('libgrid');
   if (!g.classList.contains('scrolling')) {
     g.classList.add('scrolling');
-    if (!preview.dragging) stopPreview();
+    clearTimeout(preview.timer); // a preview that hadn't started waits for the scroll to end
+    if (preview.el && !preview.dragging) {
+      if (previewUnder()) preview.el.classList.add('pvkeep');
+      else stopPreview();
+    }
   }
+  if (preview.el && !scrollCheck) scrollCheck = requestAnimationFrame(checkPreview);
   clearTimeout(scrollIdle);
   scrollIdle = setTimeout(() => {
     g.classList.remove('scrolling');
@@ -1812,6 +1826,7 @@ function seekPreview(el, c, e) {
 function stopPreview() {
   clearTimeout(preview.timer);
   dropBar();
+  if (preview.el) preview.el.classList.remove('pvkeep');
   const vid = preview.video;
   if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); vid.remove(); }
   preview.el = preview.video = null;

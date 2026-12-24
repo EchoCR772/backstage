@@ -368,7 +368,7 @@ body.resizing *{user-select:none}
 .gav.logo img{width:100%;height:100%;display:block;pointer-events:none}
 .gav.logo.discord img{width:64%;height:64%}
 
-#libgrid.scrolling .clip{pointer-events:none}
+#libgrid.scrolling .clip:not(.pvkeep){pointer-events:none}
 
 
 /* ---------- v42: window, title bar and tabs (Discord-style, drawn by the app) ---------- */

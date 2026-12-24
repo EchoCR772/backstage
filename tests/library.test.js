@@ -203,6 +203,23 @@ const { launch, checker, bigLibrary } = require('./helpers');
     const c = await w.evaluate(() => { const els = [...document.querySelectorAll('#libgrid .clip')].filter(x => { const b = x.getBoundingClientRect(); return b.top > 100 && b.bottom < 900; }); const b = els[0].getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
     await w.mouse.move(c.x, c.y); await w.waitForTimeout(250); await w.mouse.wheel(0, -120); await w.waitForTimeout(600); await w.mouse.move(c.x + 3, c.y + 3); await w.waitForTimeout(1200);
     check(await w.evaluate(() => window.__v) >= 1, 'card under the mouse previews after scrolling stops');
+    // a little scroll that leaves the mouse on the same card keeps its preview going (his report, Dec 20);
+    // one that takes the card away stops it, and the card that ends up under the mouse plays instead
+    const playing = () => w.evaluate(() => { const v = preview.video; return { path: preview.el && preview.el._clip.path, video: !!(v && v.isConnected), t: v ? v.currentTime : -1 }; });
+    await w.waitForFunction(() => preview.video && preview.video.currentTime > 0.2, null, { timeout: 8000 }).catch(() => {});
+    const p0 = await playing(), mid = [];
+    for (let i = 0; i < 3; i++) { await w.mouse.wheel(0, 20); await w.waitForTimeout(40); mid.push(await playing()); }
+    await w.waitForTimeout(500);
+    const p1 = await playing();
+    check(p0.video && mid.every(m => m.path === p0.path && m.video) && p1.path === p0.path && p1.video && p1.t >= p0.t, 'scrolling with the mouse still on the card keeps its preview', { p0, mid, p1 });
+    // (up: the list is near its end here, so a scroll down might not move far enough)
+    await w.mouse.wheel(0, -700);
+    await w.waitForFunction(p => !preview.el || preview.el._clip.path !== p, p0.path, { timeout: 3000 }).catch(() => {});
+    const gone = await playing();
+    check(gone.path !== p0.path, 'scrolling the card away stops its preview', gone);
+    await w.waitForFunction(p => preview.video && preview.video.isConnected && preview.el._clip.path !== p, p0.path, { timeout: 5000 }).catch(() => {});
+    const next = await playing();
+    check(next.video && next.path !== p0.path, 'and the card now under the mouse previews', next);
     // a library refresh (a new clip saved, say) keeps the existing cards instead of rebuilding them
     await w.evaluate(() => { window.__old = [...document.querySelectorAll('#libgrid .clip')]; L.sig = ''; loadLibrary(); });
     await w.waitForTimeout(1500);
