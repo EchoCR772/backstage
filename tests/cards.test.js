@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { launch, checker, openDiscordClip, ROOT, OUT, LIB, FF } = require('./helpers');
+const { launch, checker, openDiscordClip, ROOT, OUT, LIB, FF, probe } = require('./helpers');
 
 (async () => {
   const { check, done } = checker('cards');
@@ -102,6 +102,35 @@ const { launch, checker, openDiscordClip, ROOT, OUT, LIB, FF } = require('./help
     await w.click(first, { modifiers: ['Control'] }); await w.hover(first, { position: { x: 120, y: 80 } }); await w.waitForTimeout(400);
     const sel = await look();
     check(sel.sub === 1 && sel.bar === 0 && sel.snd === 0, 'while selecting, a hovered card has no buttons', sel);
+    await w.keyboard.press('Escape'); await w.waitForTimeout(200);
+
+    // Copy Audio, under Copy Video in a card's menu: the sound of the saved trim (Dec 25)
+    const menuOf = async p => {
+      await w.evaluate(p => { const i = L.list.findIndex(x => x.path === p); const row = V.rows.find(r => r.to && i >= r.from && i < r.to); $('libscroll').scrollTop = row ? Math.max(0, row.y - 100) : 0; }, p);
+      await w.waitForTimeout(500);
+      const box = await w.evaluate(p => { const el = [...document.querySelectorAll('#libgrid .clip')].find(e => e._clip.path === p); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 60 }; }, p);
+      await w.mouse.click(box.x, box.y, { button: 'right' }); await w.waitForTimeout(300);
+      return w.$$eval('#ctxmenu button', b => b.map(x => x.textContent.trim()));
+    };
+    const toast = () => w.$eval('#libtoast', e => e.textContent);
+    const voiced = await w.evaluate(() => L.data.clips.find(c => /^Destiny_2_/.test(c.name)).path);
+    await w.evaluate(p => window.trimmer.qtEdit(p, { in: 1, out: 3.5, dur: 10, audio: {} }), voiced);
+    await w.evaluate(() => { L.dirty = true; return loadLibrary(); }); await w.waitForTimeout(400);
+    let items = await menuOf(voiced);
+    check(items.indexOf('Copy Audio') === items.indexOf('Copy Video') + 1, 'a card\'s menu has Copy Audio right under Copy Video', items);
+    await w.click('#ctxmenu button:has-text("Copy Audio")');
+    await w.waitForFunction(() => /Audio copied|error|sound/i.test(document.getElementById('libtoast').textContent), null, { timeout: 20000 });
+    check(await toast() === 'Audio copied. Paste into Discord with Ctrl+V.', 'it says so when the audio is copied', await toast());
+    const copies = await run.app.evaluate(({ app }) => process.mainModule.require('path').join(app.getPath('temp'), app.getName()));
+    const mp3 = fs.readdirSync(copies, { recursive: true }).filter(f => /\.mp3$/.test(f)).map(f => path.join(copies, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+    const pm = mp3 && typeof mp3 === 'string' && fs.existsSync(mp3) ? probe(mp3) : null;
+    check(pm && /\.mp3$/.test(mp3) && pm.streams.every(s => s.codec_type === 'audio') && Math.abs(+pm.format.duration - 2.5) < 0.15, 'the copy is an MP3 of the trim alone', { mp3, pm });
+    await w.keyboard.press('Escape');
+    items = await menuOf(wide);
+    await w.click('#ctxmenu button:has-text("Copy Audio")');
+    await w.waitForFunction(() => /sound|error/i.test(document.getElementById('libtoast').textContent), null, { timeout: 10000 }).catch(() => {});
+    check(await toast() === 'This clip has no sound.', 'a clip with no sound says so', await toast());
+    await w.evaluate(p => window.trimmer.qtEdit(p, null), voiced);
     await w.keyboard.press('Escape'); await w.waitForTimeout(200);
 
     // the editor's list is untouched

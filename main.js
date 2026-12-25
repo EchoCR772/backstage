@@ -1047,7 +1047,7 @@ async function qtExport(o) {
   const { info, start, end, sources: list, title, fx, speed } = j;
   if (!(end > start)) throw new Error('Invalid start/end.');
   const length = end - start, ext = audioOnly ? '.mp3' : '.mp4';
-  if (audioOnly && !list.length && !(fx && fx.sounds.length)) throw new Error('All the audio is muted, so there is nothing to export.');
+  if (audioOnly && !list.length && !(fx && fx.sounds.length)) throw new Error((info.audio || []).length ? 'All the audio is muted, so there is nothing to export.' : 'This clip has no sound.');
   let out;
   if (dest === 'clipboard' || dest === 'temp') out = path.join(tempDir('copy'), outName(src, title) + ext);
   else if (dest === 'saveas') {

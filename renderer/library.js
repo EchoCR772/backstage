@@ -1616,6 +1616,21 @@ async function copyClips(list) {
   libToast(big ? `${what}. ${one ? `It's ${fmtSize(r.files[0].size)}: ` : `${big === 1 ? 'One of them is' : `${big} of them are`} over ${discordSize()}: `}${discordTier()[2].replace(/\bit\b/, one || big === 1 ? 'it' : 'them')}.` : `${what}. Paste into Discord with Ctrl+V.`);
 }
 
+// Copy Audio from a card: the sound of its saved trim (rows' volumes, added sounds, speed), as the editor's Copy Audio makes it
+let copyingAudio = false;
+async function copyAudio(c) {
+  if (copyingAudio) return;
+  copyingAudio = true;
+  const slow = setTimeout(() => libToast('Making the audio...'), 300);
+  try {
+    const r = await T.qtExport({ path: c.path, as: 'audio', dest: 'clipboard' });
+    clearTimeout(slow);
+    if (!r.ok) return libToast(r.error, 'err');
+    if (r.cancelled) return;
+    libToast('Audio copied. Paste into Discord with Ctrl+V.');
+  } finally { clearTimeout(slow); copyingAudio = false; }
+}
+
 // cards fade in one after another in reading order (a wave), however the pictures happen to load
 const showCard = el => {
   const wait = Math.max(0, (el._waveAt || 0) - performance.now());
@@ -1926,6 +1941,7 @@ function showMenu(x, y, c, el) {
   }
   openMenu(x, y, [
     { icon: 'copy', text: 'Copy Video', run: () => copyClips([c]) },
+    { icon: 'music', text: 'Copy Audio', run: () => copyAudio(c) },
     { icon: 'scissors', text: 'Edit', run: () => openClip(c, el) },
     { icon: 'edit', text: 'Rename', run: () => renameClip(c) },
     { icon: 'star', text: c.fav ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([c], !c.fav) },
