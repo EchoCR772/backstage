@@ -178,7 +178,7 @@ function ffInfo(file) {
       const s = String(stderr || '');
       const dm = s.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
       const duration = dm ? (+dm[1]) * 3600 + (+dm[2]) * 60 + parseFloat(dm[3]) : 0;
-      let video = null, cur = null, comment = '', seenStream = false;
+      let video = null, cur = null, comment = '', seenStream = false, turned = 0, inVideo = false;
       const audio = [];
       for (const l of s.split(/\r?\n/)) {
         const sm = l.match(/^\s*Stream #0:\d+.*?: (Video|Audio|Subtitle|Data|Attachment): (.*)$/);
@@ -186,28 +186,33 @@ function ffInfo(file) {
         if (sm) {
           seenStream = true;
           cur = null;
-          if (sm[1] === 'Video' && !video && !/attached pic/.test(l)) video = sm[2];
+          inVideo = sm[1] === 'Video' && !video && !/attached pic/.test(l);
+          if (inVideo) video = sm[2];
           if (sm[1] === 'Audio') {
             cur = { codec: (sm[2].match(/^(\w+)/) || [])[1] || '?', channels: ((sm[2].match(/\d+ Hz, ([^,]+)/) || [])[1] || '').trim(), title: '' };
             audio.push(cur);
           }
           continue;
         }
+        const dm2 = inVideo && l.match(/displaymatrix: rotation of (-?[\d.]+)/);
+        if (dm2) turned = Math.round(+dm2[1]);
         const t = cur && l.match(/^\s+(title|handler_name)\s*:\s*(.+?)\s*$/);
         if (t) cur[t[1] === 'title' ? 'title' : 'handler'] = t[2];
       }
-      resolve({ duration, video, audio, comment });
+      resolve({ duration, video, audio, comment, turned });
     });
   });
 }
 
 async function probeVideo(file) {
-  const { duration, video, audio, comment } = await ffInfo(file);
+  const { duration, video, audio, comment, turned } = await ffInfo(file);
   if (!video) throw new Error('No video stream found in that file.');
   const res = video.match(/,\s*(\d{2,5})x(\d{2,5})/);
   const f = video.match(/(\d+(?:\.\d+)?)\s*fps/) || video.match(/(\d+(?:\.\d+)?)\s*tbr/);
   let fps = f ? parseFloat(f[1]) : 30;
   if (!(fps >= 1 && fps <= 480)) fps = 30;
+  // a phone's video can be stored on its side with a note to turn it: its size is the turned one, as it's shown
+  const side = Math.abs(turned) % 180 === 90;
   // Discord clips label each audio track "<user id>:<kind>": all (full mix), application,
   // voice (one per person), soundboard, all_copy (duplicate of all)
   for (const a of audio) {
@@ -236,9 +241,11 @@ async function probeVideo(file) {
     name: path.basename(file),
     url: pathToFileURL(file).href,
     codec: (video.match(/^(\w+)/) || [])[1] || '?',
-    width: res ? +res[1] : null,
-    height: res ? +res[2] : null,
+    width: res ? +res[side ? 2 : 1] : null,
+    height: res ? +res[side ? 1 : 2] : null,
+    turned: !!turned,
     fps: Math.round(fps * 1000) / 1000,
+    topFps: topRate(fps, video),
     duration,
     size: fs.statSync(file).size,
     audio,
@@ -252,6 +259,19 @@ const cleanPath = p => String(p || '').trim().replace(/^"(.*)"$/, '$1');
 // records AV1 has a card that can decode it.
 const av1In = codec => (IS_WIN && /^av1/i.test(codec || '') ? ['-hwaccel', 'd3d11va', '-c:v', 'av1'] : []);
 
+// With uneven frame times "fps" is the average. This is the rate its frames come at, so that an effects export
+// (which needs an even rate) has a place for every one: ffmpeg's guess (tbr), or 30 or 60 when it has none.
+function topRate(fps, line) {
+  const m = line.match(/([\d.]+)(k?)\s*tbr/), tbr = m ? parseFloat(m[1]) * (m[2] ? 1000 : 1) : 0;
+  if (!fps || !(tbr > fps)) return fps;
+  const top = tbr <= 60 || tbr <= fps * 1.25 ? tbr : fps > 60 ? fps : fps > 30 ? 60 : fps > 15 ? 30 : fps;
+  return Math.round(top * 1000) / 1000;
+}
+
+// A track can start later than the video (someone who joined the call halfway) or have a gap. Mixing and raw
+// output go by samples, not times, so silence is filled in where the track has nothing.
+const IN_PLACE = 'aresample=async=1:first_pts=0';
+
 // tracks: audio track numbers to draw (mixed together); default the first
 function waveform(file, dur, buckets, tracks) {
   return new Promise(resolve => {
@@ -261,8 +281,8 @@ function waveform(file, dur, buckets, tracks) {
     let idx = 0, leftover = null;
     const t = Array.isArray(tracks) && tracks.length ? tracks.filter(i => Number.isInteger(i) && i >= 0) : [0];
     const pick = t.length > 1
-      ? ['-filter_complex', t.map(i => `[0:a:${i}]`).join('') + `amix=inputs=${t.length}:duration=longest:normalize=0[w]`, '-map', '[w]']
-      : ['-map', `0:a:${t[0] || 0}`];
+      ? ['-filter_complex', t.map((i, n) => `[0:a:${i}]${IN_PLACE}[p${n}];`).join('') + t.map((_i, n) => `[p${n}]`).join('') + `amix=inputs=${t.length}:duration=longest:normalize=0[w]`, '-map', '[w]']
+      : ['-map', `0:a:${t[0] || 0}`, '-af', IN_PLACE];
     const c = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', file, ...pick, '-vn',
       '-ac', '1', '-ar', String(rate), '-f', 's16le', '-'], { windowsHide: true });
     c.stdout.on('data', d => {
@@ -627,13 +647,20 @@ const f4 = n => String(Math.round(n * 10000) / 10000);
 function curveExpr(pts, off) {
   if (!pts || !pts.length) return null;
   const p = pts.map(([t, v]) => [t - off, v]);
-  let e = f4(p[p.length - 1][1]);
-  for (let i = p.length - 2; i >= 0; i--) {
+  const segs = [{ to: f4(p[0][0]), e: f4(p[0][1]) }];
+  for (let i = 0; i < p.length - 1; i++) {
     const [t1, v1] = p[i], [t2, v2] = p[i + 1];
-    const seg = t2 - t1 > 1e-4 ? `${f4(v1)}+(${f4(v2 - v1)})*(t-(${f4(t1)}))/${f4(t2 - t1)}` : f4(v2);
-    e = `if(lt(t,${f4(t2)}),${seg},${e})`;
+    segs.push({ to: f4(t2), e: t2 - t1 > 1e-4 ? `${f4(v1)}+(${f4(v2 - v1)})*(t-(${f4(t1)}))/${f4(t2 - t1)}` : f4(v2) });
   }
-  return `if(lt(t,${f4(p[0][0])}),${f4(p[0][1])},${e})`;
+  segs.push({ e: f4(p[p.length - 1][1]) });
+  return stepsExpr('t', segs);
+}
+// one expression per stretch of time ({ to: where it ends, e }), in order. Halved each time instead of one
+// if() inside the next: ffmpeg gives up at about 100 levels.
+function stepsExpr(x, segs) {
+  if (segs.length === 1) return segs[0].e;
+  const m = segs.length >> 1;
+  return `if(lt(${x},${segs[m - 1].to}),${stepsExpr(x, segs.slice(0, m))},${stepsExpr(x, segs.slice(m))})`;
 }
 // zooms: each eases in (smoothstep) over ein, holds, eases out over eout; rect = full frame to box.
 // A zoom's steps move its box on to another one from time t over `ease` (smoothstep), the same way
@@ -658,11 +685,31 @@ function zoomExpr(zooms, off) {
   return { z: `1/(1-(${sum(b => `1-${b.w}`)}))`, x: `(${sum(b => b.x)})*iw`, y: `(${sum(b => b.y)})*ih` };
 }
 const even = n => Math.max(2, Math.floor(n / 2) * 2);
+// A clip's colours from ffmpeg's line about it, "yuv420p(tv, bt709, progressive)" or "(pc, bt709/bt709/iec61966-2-1)":
+// { range, matrix, primaries, transfer }, each null when the file doesn't say
+const COLOUR = /^(bt709|bt470bg|bt470m|smpte170m|smpte240m|bt2020nc|bt2020|bt2020-10|smpte2084|arib-std-b67|iec61966-2-1|smpte432)$/;
+function colourOf(info) {
+  const m = String(info.videoLine || '').match(/\b(?:yuv|nv|p01|gbr|gray)\w*\(([^)]*)\)/), out = { range: null, matrix: null, primaries: null, transfer: null };
+  for (const w of m ? m[1].split(',').map(x => x.trim()) : []) {
+    if (w === 'tv' || w === 'pc') out.range = w;
+    const c = w.split('/');
+    if (c.length !== 1 && c.length !== 3) continue;
+    const [a, b, d] = c.length === 3 ? c : [w, w, w];
+    if (COLOUR.test(a)) out.matrix = a;
+    if (COLOUR.test(b)) out.primaries = b;
+    if (COLOUR.test(d)) out.transfer = d;
+  }
+  return out;
+}
 const sizeName = b => b >= 1073741824 ? `${+(b / 1073741824).toFixed(2)} GB` : `${Math.round(b / 1048576)} MB`;
 async function fxMake({ src, info, start, length, list, fx, target, out, progress, job, audioOnly, mark = ['-movflags', '+faststart'], speed = 1 }) {
   fx = fx || { crop: null, layers: [], sounds: [], vpts: {}, fades: {}, cuts: {}, speeds: [] };
   const cuts = fx.cuts || {};
-  const end = start + length, W = info.width || 1920, H = info.height || 1080, fps = info.fps || 30;
+  // The first frame is the one showing at the start. A saved start is rounded to a millisecond, which can land
+  // just after that frame, so the whole stretch is read a millisecond early.
+  start = Math.max(0, start - 0.001);
+  const end = start + length;
+  const W = info.width || 1920, H = info.height || 1080, fps = info.topFps || info.fps || 30;
   // The timeline's time (speed parts and the trim's speed): the clip's picture and sound are retimed to
   // it; text, pictures, blur and added sounds are placed on it (O0 = where the trim starts on it).
   const map = TimeMap.build(fx.speeds || [], speed, Math.max(end, info.duration || 0));
@@ -677,13 +724,20 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     cw = even(fx.crop.w * W); ch = even(fx.crop.h * H);
     cx = Math.max(0, Math.min(W - cw, Math.round(fx.crop.x * W))); cy = Math.max(0, Math.min(H - ch, Math.round(fx.crop.y * H)));
   }
-  const inputs = [...av1In(info.codec), '-ss', start.toFixed(3), '-t', length.toFixed(3), '-i', src];
+  const inputs = [...av1In(info.codec), '-ss', start.toFixed(6), '-t', length.toFixed(6), '-i', src];
   let nIn = 1;
   const parts = [];
   let n = 0, cur = '[0:v]';
   const next = () => `[v${n++}]`;
   const seen = l => l.end > O0 && l.start < O0 + outLen; // on the timeline
-  const en = l => `between(t,${f4(Math.max(0, l.start - O0))},${f4(l.end - O0)})`;
+  const fadeOut = d => { d = Math.min(d, outLen); return `st=${f4(outLen - d)}:d=${f4(d)}`; }; // ends with the clip
+  // on from the frame at its start up to the frame before its end, as in the editor
+  const f6 = x => String(Math.round(x * 1e6) / 1e6);
+  const en = l => `gte(t,${f6(Math.max(0, l.start - O0 - 0.0005))})*lt(t,${f6(l.end - O0 - 0.0005)})`;
+  // drawn layers are turned into the clip's own kind of colours (left to itself ffmpeg uses the old TV one,
+  // which shifts them); a clip that doesn't say gets what players assume for its size
+  const col = colourOf(info), matrix = ['bt470bg', 'smpte170m'].includes(col.matrix) || (!col.matrix && H < 720) ? 'bt601' : col.matrix && col.matrix.startsWith('bt2020') ? 'bt2020' : 'bt709';
+  const colours = `out_color_matrix=${matrix}:out_range=${col.range === 'pc' ? 'pc' : 'tv'}`;
   // target size: the bitrate that fits, and a smaller picture when that's too few bits for it
   let vk = Math.round(Math.max(2000, sourceKbps(info) * (cw * ch) / (W * H))), ow = cw, oh = ch, ofps = fps;
   const hasAudio = list.length || fx.sounds.length;
@@ -704,16 +758,14 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     const zooms = fx.layers.filter(l => l.type === 'zoom' && l.end > start && l.start < end); // clip time
     if (zooms.length) {
       const z = zoomExpr(zooms, start), o = next();
-      parts.push(`${cur}zoompan=z='${z.z}':x='${z.x}':y='${z.y}':d=1:s=${cw}x${ch}:fps=${f4(fps)}${o}`); cur = o;
+      // (zoompan forgets the clip's colours)
+      const keep = [['range', col.range], ['color_primaries', col.primaries], ['color_trc', col.transfer], ['colorspace', col.matrix]].filter(x => x[1]).map(x => x.join('=')).join(':');
+      parts.push(`${cur}fps=${f4(fps)}:start_time=0,zoompan=z='${z.z}':x='${z.x}':y='${z.y}':d=1:s=${cw}x${ch}:fps=${f4(fps)}${keep ? `,setparams=${keep}` : ''}${o}`); cur = o;
     }
     // the frames move to their time on the timeline (repeated when slower, skipped when faster)
     if (!map.identity) {
       const X = '(T-STARTT)';
-      let e = null;
-      for (let i = segs.length - 1; i >= 0; i--) {
-        const g = segs[i], f = `(${f4(g.o0 - O0)}+(${X}-${f4(g.c0 - start)})/${f4(g.rate)})`;
-        e = e === null ? f : `if(lt(${X},${f4(g.c1 - start)}),${f},${e})`;
-      }
+      const e = stepsExpr(X, segs.map(g => ({ to: f4(g.c1 - start), e: `(${f4(g.o0 - O0)}+(${X}-${f4(g.c0 - start)})/${f4(g.rate)})` })));
       const o = next();
       parts.push(`${cur}setpts='(${e})/TB',fps=${f4(ofps)}${o}`); cur = o;
     }
@@ -722,20 +774,22 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
       if (OVERLAYS.includes(l.type)) {
         inputs.push('-i', l.png);
         const s = next(), o = next();
-        parts.push(`[${nIn++}:v]format=rgba,scale=${cw}:${ch}${s}`, `${cur}${s}overlay=0:0:enable='${en(l)}'${o}`); cur = o;
+        parts.push(`[${nIn++}:v]format=rgba,scale=${cw}:${ch}:${colours},format=yuva420p${s}`, `${cur}${s}overlay=0:0:enable='${en(l)}'${o}`); cur = o;
         continue;
       }
       const bw = even(l.box.w * cw), bh = even(l.box.h * ch);
       const bx = Math.max(0, Math.min(cw - bw, Math.round(l.box.x * cw))), by = Math.max(0, Math.min(ch - bh, Math.round(l.box.y * ch)));
-      const r = Math.max(1, Math.min(Math.floor(Math.min(bw, bh) / 2) - 1, Math.round(l.strength * ch / 120)));
+      // boxblur takes a radius under half the box; the colours are stored at half size, so theirs is under a quarter
+      const side = Math.min(bw, bh), want = Math.max(1, Math.round(l.strength * ch / 120));
+      const r = Math.max(0, Math.min(Math.ceil(side / 2) - 1, want)), rc = Math.max(0, Math.min(Math.ceil(side / 4) - 1, want));
       const a = next(), b = next(), c = next(), o = next();
-      parts.push(`${cur}split=2${a}${b}`, `${b}crop=${bw}:${bh}:${bx}:${by},boxblur=${r}:3${c}`, `${a}${c}overlay=${bx}:${by}:enable='${en(l)}'${o}`); cur = o;
+      parts.push(`${cur}split=2${a}${b}`, `${b}crop=${bw}:${bh}:${bx}:${by},boxblur=${r}:3:${rc}:3${c}`, `${a}${c}overlay=${bx}:${by}:enable='${en(l)}'${o}`); cur = o;
     }
     const post = [];
     if (ow !== cw || oh !== ch) post.push(`scale=${ow}:${oh}:flags=lanczos`);
     if (ofps !== fps && map.identity) post.push(`fps=${ofps}`);
-    if (fx.fades.vin) post.push(`fade=t=in:st=0:d=${f4(Math.min(fx.fades.vin, outLen / 2))}`);
-    if (fx.fades.vout) post.push(`fade=t=out:st=${f4(Math.max(0, outLen - fx.fades.vout))}:d=${f4(Math.min(fx.fades.vout, outLen / 2))}`);
+    if (fx.fades.vin) post.push(`fade=t=in:st=0:d=${f4(fx.fades.vin)}`);
+    if (fx.fades.vout) post.push(`fade=t=out:${fadeOut(fx.fades.vout)}`);
     post.push('format=yuv420p');
     parts.push(`${cur}${post.join(',')}[vout]`);
   }
@@ -745,7 +799,7 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   list.forEach((s, i) => {
     const c = curveExpr(fx.vpts[s.key], start);
     const vol = c ? `volume='${f4(s.gain)}*(${c})':eval=frame` : `volume=${f4(s.gain)}`;
-    const fmtA = `aresample=48000,${info.audio[s.index] && info.audio[s.index].channels === 'mono' ? 'pan=stereo|c0=c0|c1=c0,' : ''}aformat=sample_fmts=fltp:channel_layouts=stereo`;
+    const fmtA = `${IN_PLACE},aresample=48000,${info.audio[s.index] && info.audio[s.index].channels === 'mono' ? 'pan=stereo|c0=c0|c1=c0,' : ''}aformat=sample_fmts=fltp:channel_layouts=stereo`;
     const pieces = cuts[s.key];
     if (!pieces) { parts.push(`[0:a:${s.index}]${fmtA},${vol}[a${i}]`); labels.push(`[a${i}]`); return; }
     // a cut row: each piece read on its own from the clip and put where it sits on the timeline
@@ -784,8 +838,8 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   let alabel = null;
   if (labels.length) {
     const af = [];
-    if (fx.fades.ain) af.push(`afade=t=in:st=0:d=${f4(Math.min(fx.fades.ain, outLen / 2))}`);
-    if (fx.fades.aout) af.push(`afade=t=out:st=${f4(Math.max(0, outLen - fx.fades.aout))}:d=${f4(Math.min(fx.fades.aout, outLen / 2))}`);
+    if (fx.fades.ain) af.push(`afade=t=in:st=0:d=${f4(fx.fades.ain)}`);
+    if (fx.fades.aout) af.push(`afade=t=out:${fadeOut(fx.fades.aout)}`);
     const mix = labels.length > 1 ? `amix=inputs=${labels.length}:duration=longest:normalize=0` : 'anull';
     // silence to the end (a cut or a late sound can end before the trim does); -t stops it there
     parts.push(`${labels.join('')}${[mix, 'apad', ...af].join(',')}[aout]`);
@@ -800,8 +854,11 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     if (i >= 0) a[i + 1] = `${k}k`;
     return a;
   };
+  // Windows allows about 32,000 characters in a command: a long description goes in a file
+  const graph = parts.join(';'), script = graph.length > 6000 ? path.join(tempDir('fx'), 'graph.txt') : null;
+  if (script) fs.writeFileSync(script, graph);
   const build = (e, k) => {
-    const a = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', ...inputs, '-filter_complex', parts.join(';')];
+    const a = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', ...inputs, ...(script ? ['-filter_complex_script', script] : ['-filter_complex', graph])];
     if (!audioOnly) a.push('-map', '[vout]', ...vargs(e, k));
     if (alabel) a.push('-map', alabel, ...(audioOnly ? ['-c:a', 'libmp3lame', '-b:a', '192k'] : ['-c:a', 'aac', '-b:a', '160k']));
     else a.push('-an');
@@ -810,20 +867,26 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     a.push(out);
     return a;
   };
-  if (audioOnly) return runFfmpeg(build(null, 0), outLen, progress, job);
-  let r = await runFfmpeg(build(enc, vk), outLen, progress, job);
-  if (!r.ok && !r.cancelled && enc.name !== 'libx264') r = await runFfmpeg(build({ name: 'libx264', args: X264 }, vk), outLen, progress, job);
-  // a little over the size: once more with less
-  if (r.ok && target) {
-    try {
-      if (fs.statSync(out).size > target) {
-        sized = true;
-        r = await runFfmpeg(build(enc, Math.floor(vk * 0.85)), outLen, progress, job);
-        if (r.ok && fs.statSync(out).size > target) r = { ok: false, err: [`It came out over ${sizeName(target)}. Try a shorter trim.`] };
-      }
-    } catch (e) { /* keep r */ }
-  }
-  return r;
+  try {
+    if (audioOnly) return await runFfmpeg(build(null, 0), outLen, progress, job);
+    let used = enc;
+    let r = await runFfmpeg(build(used, vk), outLen, progress, job);
+    if (!r.ok && !r.cancelled && enc.name !== 'libx264') { used = { name: 'libx264', args: X264 }; r = await runFfmpeg(build(used, vk), outLen, progress, job); }
+    // over the size: again with as much less as it was over
+    for (let n = 0; n < 3 && r.ok && target; n++) {
+      let size = 0;
+      try { size = fs.statSync(out).size; } catch (e) { break; }
+      if (size <= target) break;
+      if (n === 2) return { ok: false, err: [`It came out over ${sizeName(target)}. Try a shorter trim.`] };
+      sized = true;
+      vk = Math.max(100, Math.floor(vk * Math.min(0.85, target / size * 0.92)));
+      // a graphics card's encoder can miss a small size whatever it's asked for (NVENC on a short, noisy trim came out
+      // bigger at a lower rate): the last try is the software one, which keeps to the rate
+      if (n === 1 && used.name !== 'libx264') used = { name: 'libx264', args: X264 };
+      r = await runFfmpeg(build(used, vk), outLen, progress, job);
+    }
+    return r;
+  } finally { if (script) fs.rm(path.dirname(script), { recursive: true, force: true }, () => {}); }
 }
 
 // Backstage's marker on every video it makes: what the original was (type, recorder, game, date), so the
@@ -861,13 +924,14 @@ async function makeFile({ src, info, start, length, audioOnly, list, out, progre
     try {
       const r = await smartcut.cut({ src, info, start, end, p, out, work, run, headArgs: enc.args(sourceKbps(info)), audio: a, progress: x => progress && progress(x), avIn: av1In(info.codec), extra: mark });
       if (r.cancelled || job.cancelled) return { ok: false, cancelled: true, err: [] };
-      if (r.ok && await looksRight(out, length, p.head)) return { ...r, smart: true };
+      if (r.ok && await looksRight(out, length, p.head, p.uneven)) return { ...r, smart: true };
     } finally { fs.rm(work, { recursive: true, force: true }, () => {}); }
     fs.rmSync(out, { force: true }); // something was off: make it the normal way
   }
+  const from = Math.max(0, start - 0.001); // (as in fxMake: the frame showing at the start is the first one)
   const build = videoArgs => {
     const a = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', ...av1In(info.codec),
-      '-ss', start.toFixed(3), '-t', length.toFixed(3), '-i', src, '-map', '0:v:0', ...videoArgs];
+      '-ss', from.toFixed(6), '-t', length.toFixed(6), '-i', src, '-map', '0:v:0', ...videoArgs];
     if (keepTracks) a.push('-map', '0:a?', '-c:a', 'copy', '-map_metadata', '0');
     else a.push(...audioArgs({ src, info, start, length, list, inline: true }));
     a.push(...mark, out);
@@ -883,7 +947,7 @@ function audioArgs({ src, info, start, length, list, audioOnly, out, inline }) {
   const a = inline ? [] : ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats',
     '-ss', start.toFixed(3), '-t', length.toFixed(3), '-i', src, '-vn'];
   if (!list.length) a.push('-an');
-  else if (list.length === 1 && Math.abs(list[0].gain - 1) < 0.001) a.push('-map', `0:a:${list[0].index}`);
+  else if (list.length === 1 && Math.abs(list[0].gain - 1) < 0.001) a.push('-map', `0:a:${list[0].index}`, ...(audioOnly ? ['-af', IN_PLACE] : []));
   else a.push(...mixArgs(info, list, 0));
   if (list.length) a.push(...(audioOnly ? ['-c:a', 'libmp3lame', '-b:a', '192k'] : ['-c:a', 'aac', '-b:a', '192k']));
   if (out) a.push(out);
@@ -891,7 +955,7 @@ function audioArgs({ src, info, start, length, list, audioOnly, out, inline }) {
 }
 // everything becomes 48 kHz stereo so tracks can be mixed; mono is copied to both channels
 function mixArgs(info, list, input) {
-  const parts = list.map((s, i) => `[${input}:a:${s.index}]volume=${s.gain.toFixed(3)},aresample=48000,` +
+  const parts = list.map((s, i) => `[${input}:a:${s.index}]${IN_PLACE},volume=${s.gain.toFixed(3)},aresample=48000,` +
     (info.audio[s.index].channels === 'mono' ? 'pan=stereo|c0=c0|c1=c0,' : '') + `aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`);
   if (list.length > 1) parts.push(list.map((_s, i) => `[a${i}]`).join('') + `amix=inputs=${list.length}:duration=longest:normalize=0[aout]`);
   return ['-filter_complex', parts.join(';'), '-map', list.length > 1 ? '[aout]' : '[a0]'];
@@ -905,14 +969,22 @@ function muxAudio({ src, start, length, info, list }) {
   return { inputs, maps: m.slice(0, 2).concat(m.slice(2)), args: ['-c:a', 'aac', '-b:a', '192k'] };
 }
 // quick check of a smart cut: the right length, and the joins decode cleanly
-async function looksRight(file, length, head) {
+async function looksRight(file, length, head, uneven) {
+  const clean = extra => new Promise(resolve => {
+    execFile(FFMPEG, ['-v', 'error', '-t', String(Math.min(length, head + 1.5)), '-i', file, '-map', '0:v:0', ...extra, '-f', 'null', '-'],
+      { windowsHide: true, timeout: 15000 }, (err, _o, stderr) => resolve(!err && !String(stderr || '').trim()));
+  });
   try {
     const i = await ffInfo(file);
     if (!i.video || Math.abs(i.duration - length) > 0.25) return false;
-    return await new Promise(resolve => {
-      execFile(FFMPEG, ['-v', 'error', '-t', String(Math.min(length, head + 1.5)), '-i', file, '-map', '0:v:0', '-f', 'null', '-'],
-        { windowsHide: true, timeout: 15000 }, (err, _o, stderr) => resolve(!err && !String(stderr || '').trim()));
-    });
+    // (uneven frame times, from the plan: the check below doesn't always notice them, so the size counts here too)
+    if (uneven && fs.statSync(file).size > discordLimit() * 1048576) return false;
+    if (await clean([])) return true;
+    // Clips with uneven frame times (Discord's) always get a complaint about those times from the check
+    // above. Look again with the times left as they are: then only real damage counts. A cut at the
+    // original quality is bigger than an encode though, so one that wouldn't fit in Discord is still encoded.
+    if (fs.statSync(file).size > discordLimit() * 1048576) return false;
+    return await clean(['-fps_mode', 'passthrough', '-enc_time_base', 'demux']);
   } catch (e) { return false; }
 }
 
@@ -960,7 +1032,7 @@ async function savedJob(src, o = {}) {
   sources = sources.filter(x => info.audio[x.index] && x.gain > 0.001);
   const title = await titleOf(src);
   const whole = start <= 0.01 && end >= info.duration - 0.01;
-  const plainAudio = Object.values(audio).every(a => !a.mute && Math.abs((+a.vol || 1) - 1) < 0.001);
+  const plainAudio = Object.values(audio).every(a => !a.mute && Math.abs((a.vol === undefined ? 1 : +a.vol) - 1) < 0.001);
   return { info, start, end, sources, title, fx, speed, untouched: whole && plainAudio && !fx && speed === 1 };
 }
 // the whole trim's speed (Trim's Speed row): 0.25x to 4x, 1 when unset
@@ -1077,7 +1149,8 @@ async function qtExport(o) {
       filters: audioOnly ? [{ name: 'MP3 audio', extensions: ['mp3'] }] : [{ name: 'MP4 video', extensions: ['mp4'] }],
     });
     if (r.canceled || !r.filePath) return { cancelled: true };
-    out = path.extname(r.filePath) ? r.filePath : r.filePath + ext;
+    // "clip v1.5" has no ending of its own, and ffmpeg can't make a file it doesn't know the ending of
+    out = (audioOnly ? /\.(mp3|m4a|wav)$/i : /\.(mp4|m4v|mov|mkv)$/i).test(r.filePath) ? r.filePath : freeName(path.dirname(r.filePath), path.basename(r.filePath), ext);
     if (samePath(out, src)) throw new Error('To overwrite the original, use Replace original in the Export menu.');
     const used = o.fx !== undefined ? o.fx : (editFor(src) || {}).fx; // (as saved: muted sounds too)
     if (used && (used.sounds || []).some(s => s && typeof s.path === 'string' && samePath(s.path, out))) throw new Error('That file is a sound used in this clip. Pick another name.');
@@ -1141,8 +1214,28 @@ async function swapIn(tmp, src) {
     await new Promise(r => setTimeout(r, 100));
   }
 }
+// What Replace original made has to be all there before it takes the original's place: ffmpeg can say all went
+// well after giving up on a damaged part. Its length and its picture's length are checked, and its sound tracks.
+// Returns what's wrong, or null.
+async function notWhole(file, src, info, start, length) {
+  const got = await ffInfo(file), sec = s => `${Math.round(s * 10) / 10} s`;
+  if (!got.video) return 'the new file has no picture';
+  if (got.audio.length < info.audio.length) return 'a sound track went missing';
+  const [made, had] = await Promise.all([pictureEnd(file, []), pictureEnd(src, ['-ss', start.toFixed(3), '-t', length.toFixed(3)])]);
+  // (a recording's picture can stop before its sound: then the original's own is what counts)
+  const short = got.duration < length - 0.5 ? got.duration : made < Math.min(had, length) - 0.5 ? made : null;
+  return short === null ? null : `the new file came out ${sec(short)} long instead of ${sec(length)}. The clip may be damaged`;
+}
+// when the last frame ends, from the file's packets (nothing is decoded, so it's quick)
+function pictureEnd(file, args) {
+  return new Promise(resolve => {
+    execFile(FFMPEG, ['-v', 'error', '-nostats', '-progress', 'pipe:1', ...args, '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-'],
+      { windowsHide: true, maxBuffer: 1 << 24 }, (_err, out) => { const m = [...String(out || '').matchAll(/^out_time_us=(\d+)/gm)].pop(); resolve(m ? +m[1] / 1e6 : 0); });
+  });
+}
 async function qtReplace(o) {
   const src = o.path;
+  state.cancelled = false; // (first, so a Cancel from here on counts)
   if (!allowed(src) || !fs.existsSync(src)) throw new Error("That clip isn't there anymore.");
   const info = await probeVideo(src);
   const start = Math.max(0, Number(o.start)), end = Math.min(Number(o.end), info.duration);
@@ -1154,11 +1247,13 @@ async function qtReplace(o) {
   const box = await readDiscordBox(src, st.size);
   const tmp = partFile(src, 'replacing', '.mp4');
   const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
-  state.cancelled = false;
   state.part = tmp;
   const r = await makeFile({ src, info, start, length: end - start, audioOnly: false, list: [], out: tmp, progress, job: state, keepTracks: true, mark: await markFor(src, 'replaced') })
     .finally(() => { state.part = null; });
   if (!r.ok) { fs.rmSync(tmp, { force: true }); if (r.cancelled) return { cancelled: true }; throw new Error('Replacing failed: ' + r.err.join(' | ')); }
+  const wrong = await notWhole(tmp, src, info, start, end - start).catch(e => e.message);
+  if (wrong) { log('not replaced:', wrong); fs.rmSync(tmp, { force: true }); throw new Error(`The original was left as it was: ${wrong}.`); }
+  if (state.cancelled) { fs.rmSync(tmp, { force: true }); return { cancelled: true }; }
   try {
     // Discord's clip info goes back on the end, with the new length
     if (box) fs.appendFileSync(tmp, discordBoxWithLength(box, Math.round((end - start) * 1000)));
@@ -2882,6 +2977,7 @@ ipcMain.handle('win', (_e, what) => {
 });
 // Discord's upload limit in MB (Settings > Discord uploads): free 20, Nitro Basic 50, Nitro 1 GB (Oct 22, 2026)
 const DISCORD_LIMITS = [20, 50, 1024];
+const discordLimit = () => { const v = readSettings().discordLimit; return DISCORD_LIMITS.includes(v) ? v : DISCORD_LIMITS[0]; };
 ipcMain.handle('settings-get', wrap(async () => {
   const s = readSettings();
   return {
@@ -2890,7 +2986,7 @@ ipcMain.handle('settings-get', wrap(async () => {
     folders: await libFolders(), detected: await detectedFolders(), custom: Array.isArray(s.folders),
     cache: dirSize(thumbDir()),
     updateMode: updateMode(), updates: !!updater, deleteMode: deleteMode(), editSave: s.editSave === 'auto' ? 'auto' : 'manual', renameFiles: s.renameFiles !== false, dry: DRY,
-    discordLimit: DISCORD_LIMITS.includes(s.discordLimit) ? s.discordLimit : DISCORD_LIMITS[0],
+    discordLimit: discordLimit(),
     hoverPlay: s.hoverPlay !== false, skip: SKIPS.includes(s.skip) ? s.skip : 10, exportTo: exportTo(),
   };
 }));
@@ -2905,7 +3001,10 @@ ipcMain.handle('settings-set', wrap(async (_e, patch) => {
   if (patch && ['recycle', 'delete'].includes(patch.deleteMode)) s.deleteMode = patch.deleteMode;
   if (patch && ['manual', 'auto'].includes(patch.editSave)) s.editSave = patch.editSave;
   if (patch && typeof patch.renameFiles === 'boolean') s.renameFiles = patch.renameFiles;
-  if (patch && DISCORD_LIMITS.includes(patch.discordLimit)) s.discordLimit = patch.discordLimit;
+  if (patch && DISCORD_LIMITS.includes(patch.discordLimit)) {
+    if (patch.discordLimit !== discordLimit()) dropPrepared(); // ready-made trims were made for the old limit (looksRight)
+    s.discordLimit = patch.discordLimit;
+  }
   if (patch && typeof patch.hoverPlay === 'boolean') s.hoverPlay = patch.hoverPlay;
   if (patch && SKIPS.includes(patch.skip)) s.skip = patch.skip;
   writeSettings(s);

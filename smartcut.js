@@ -17,6 +17,7 @@ const mediabunny = () => mbLoading || (mbLoading = import(pathToFileURL(path.joi
 // isn't worth it (then the caller encodes it all).
 async function plan(file, info, start, end) {
   if (!/^h264/i.test(info.codec || '')) return null; // the encoded pieces have to match the copied part
+  if (info.turned) return null; // stored on its side: the encoded pieces come out turned upright, the copied part wouldn't
   const frame = 1 / (info.fps || 30);
   let mb, fd;
   try {
@@ -46,9 +47,13 @@ async function plan(file, info, start, end) {
     if (copyFrom - start > 5 || end - copyTo > 5) return null; // keyframes far apart: a normal encode is as quick
     // how many packets the copied part has (whole GOPs, so counting in decode order is exact)
     let frames = 0;
-    for await (const _p of sink.packets(a, b || undefined, meta)) frames++; // eslint-disable-line no-unused-vars
+    const times = [];
+    for await (const q of sink.packets(a, b || undefined, meta)) { frames++; times.push(q.timestamp); }
     if (!frames) return null;
-    return { copyFrom, copyTo, frames, head: Math.max(0, copyFrom - start), tail: Math.max(0, end - copyTo) };
+    // uneven frame times (Discord's clips): the encoded pieces have to keep them too
+    times.sort((x, y) => x - y);
+    const uneven = times.some((t, i) => i && Math.abs(t - times[i - 1] - frame) > 0.002);
+    return { copyFrom, copyTo, frames, uneven, head: Math.max(0, copyFrom - start), tail: Math.max(0, end - copyTo) };
   } catch (e) { return null; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) { /* ignore */ } } }
 }
 
@@ -64,8 +69,11 @@ async function cut({ src, info, start, end, p, out, work, run, headArgs, audio, 
   const encode = async (from, len, offset, name) => {
     const f = path.join(work, name);
     // frames from `from` (a quarter frame early, so a frame whose time is a hair before it isn't lost)
-    const r = await run([...quiet, ...avIn, '-ss', Math.max(0, from - frame / 4).toFixed(6), '-i', src, '-t', Math.max(0.001, len).toFixed(6),
-      '-map', '0:v:0', '-fps_mode', 'passthrough', ...headArgs, '-bf', '0', '-profile:v', 'high', '-an', '-output_ts_offset', offset.toFixed(6), '-f', 'mpegts', f], len);
+    const early = Math.min(from, frame / 4);
+    // uneven clips: every frame at its own time (the first one from the very start), not on an even grid
+    const times = p.uneven ? ['-vf', `setpts='if(eq(N,0),0,PTS-${early.toFixed(6)}/TB)'`, '-enc_time_base', '1:90000'] : [];
+    const r = await run([...quiet, ...avIn, '-ss', (from - early).toFixed(6), '-i', src, '-t', Math.max(0.001, p.uneven ? len - 0.0005 : len).toFixed(6),
+      '-map', '0:v:0', ...times, '-fps_mode', 'passthrough', ...headArgs, '-bf', '0', '-profile:v', 'high', '-an', '-output_ts_offset', offset.toFixed(6), '-f', 'mpegts', f], len);
     return r;
   };
   // the three pieces don't depend on each other, so they're made at the same time

@@ -199,7 +199,8 @@ async function load(tab, el) {
   setLevel(st && st.level ? st.level : FX.hasContent() ? 'edit' : 'trim', true);
   // added sounds: the editor may read them again if they're still there
   const snd = FX.sounds();
-  if (snd.length) { const a = await T.fxAllow(snd.map(x => x.path)); snd.forEach((x, i) => { x.missing = !(a.ok && a.found[i]); }); }
+  Q.gone = new Set(); // added sounds whose files aren't there (undo and redo bring back sounds, not this)
+  if (snd.length) { const a = await T.fxAllow(snd.map(x => x.path)); snd.forEach((x, i) => { x.missing = !(a.ok && a.found[i]); if (x.missing) Q.gone.add(x.path); }); }
   if (gen !== Q.gen) return;
   $('qttot').textContent = fmt(Q.dur);
   buildAudioRows();
@@ -222,7 +223,7 @@ async function load(tab, el) {
     const specs = Q.groups.flatMap(g => g.idx.map(i => ({ key: 't' + i, path: c.path, index: i })))
       .concat(FX.sounds().filter(x => !x.missing).map(soundSpec), pieceSpecs(c.path));
     if (specs.length) Q.session = await window.ClipAudio.Session.open(specs, reader);
-    if (Q.session) Q.session.setMap(FX.map());
+    if (Q.session) { Q.session.setMap(FX.map()); if (Q.session.bad.size) noPreview(FX.sounds().find(x => Q.session.bad.has(x.path))); }
   } catch (err) { Q.session = null; status("The sound can't be previewed for this clip (the export still has it).", 'err', 8000); }
   if (gen !== Q.gen) { closeMedia(); return; }
   applyGains();
@@ -274,6 +275,8 @@ function pieceSpecs(path) {
   }
   return out;
 }
+// a sound the browser can't play (WMA, for one): ffmpeg can, so it's in the copy and the export all the same
+function noPreview(x) { if (x) status(`"${x.name}" can't be played here, but it will be in the export.`, null, 8000); }
 // the added sounds or the pieces changed: the audio engine plays exactly those, where they are now
 async function syncSounds() {
   const specs = FX.sounds().filter(x => !x.missing).map(soundSpec).concat(Q.clip ? pieceSpecs(Q.clip.path) : []);
@@ -284,7 +287,7 @@ async function syncSounds() {
     for (const key of [...Q.session.tracks.keys()]) if ((key[0] === 's' || key[0] === 'p') && !specs.some(x => x.key === key)) Q.session.remove(key);
     for (const sp of specs) {
       const t = Q.session.tracks.get(sp.key);
-      if (!t) await Q.session.add(sp);
+      if (!t) { try { await Q.session.add(sp); } catch (e) { if (!Q.session) return; noPreview(FX.sounds().find(x => x.path === sp.path)); } }
       else if (t.offset !== sp.offset || t.from !== sp.from || t.to !== sp.to) Q.session.setWindow(sp.key, { offset: sp.offset, from: sp.from, to: sp.to });
     }
   }
@@ -293,12 +296,13 @@ async function syncSounds() {
 }
 // put the current clip away (switching tabs, closing): its state stays with the tab. Main lets go of the
 // file once the edit is saved, because the file may get its new name then.
+const tabState = () => ({ tin: Q.tin, tout: Q.tout, t: Q.t, audio: audioState(), fx: FX.state(), level: Q.level, speed: Q.speed });
 function unload() {
   const tab = Q.loaded, clip = Q.clip;
   Q.gen++;
   pause();
   flushSave();
-  if (tab && Q.info) tab.st = { tin: Q.tin, tout: Q.tout, t: Q.t, audio: audioState(), fx: FX.state(), level: Q.level, speed: Q.speed };
+  if (tab && Q.info) tab.st = tabState();
   FX.unload();
   if (tab) tab.peaks = Q.peaks;
   closeMedia();
@@ -969,10 +973,11 @@ $('qtreset').onclick = () => { Q.tin = 0; Q.tout = Q.dur; seekTo(0); drawWave();
 for (const [id, fn, get] of [['qtin', setIn, () => Q.tin], ['qtout', setOut, () => Q.tout]]) {
   const el = $(id);
   el.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { const t = parse(el.value); if (!isNaN(t)) fn(t); el.blur(); }
+    if (e.key === 'Enter') el.blur();
     if (e.key === 'Escape') { e.stopPropagation(); el.value = fmt(get()); el.blur(); }
   });
-  el.addEventListener('blur', () => { const t = parse(el.value); if (Q.dur && !isNaN(t) && Math.abs(t - get()) > 0.001) fn(t); });
+  // (the box shows hundredths, the time is finer: leaving it as it was changes nothing)
+  el.addEventListener('blur', () => { const t = parse(el.value); if (Q.dur && !isNaN(t) && el.value !== fmt(get())) fn(t); });
 }
 
 function editState() {
@@ -986,7 +991,7 @@ function editState() {
 }
 // ---------- undo / redo (Ctrl+Z, Ctrl+Shift+Z): trims, audio rows and effects ----------
 const snapNow = () => JSON.stringify({ tin: Math.round(Q.tin * 1000) / 1000, tout: Math.round(Q.tout * 1000) / 1000, audio: audioState(), fx: FX.state(), speed: Q.speed },
-  (k, v) => (k === 'png' || k === 'sig' || k === 'missing' ? undefined : v));
+  (k, v) => (k === 'png' || k === 'sig' || k === 'missing' || k === 'open' ? undefined : v)); // (open: its slider is showing in the side panel)
 function pushHistory() {
   const s = snapNow();
   if (Q.snap !== null && s !== Q.snap) { Q.hist.push(Q.snap); if (Q.hist.length > 100) Q.hist.shift(); Q.future = []; }
@@ -1002,6 +1007,7 @@ function applySnap(s) {
   Q.speed = cleanSpeed(o.speed); renderSpeed();
   for (const g of Q.groups) { const a = o.audio[g.key]; g.mute = !!(a && a.mute); g.vol = a ? qclamp(+a.vol, 0, 2) : 1; }
   FX.load(o.fx, true); // keeps the tool in use (drawing goes on after Ctrl+Z)
+  for (const x of FX.sounds()) if (Q.gone && Q.gone.has(x.path)) x.missing = true;
   if (Q.session) Q.session.setMap(FX.map());
   Q.snap = s;
   seekTo(qclamp(Q.t, Q.tin, Q.tout));
@@ -1233,10 +1239,10 @@ const working = text => { const w = h('span', 'qt-working'); w.append(h('span', 
 async function exportAs(as, dest, target) {
   if (!Q.loaded || !Q.info || Q.exporting) return;
   pause();
+  Q.exporting = true; // (before anything is waited for: a double-click made two files)
+  $('qt').classList.add('busy');
   if (!Q.saveTimer) Q.saveTimer = -1; // make sure the effects' pictures are saved
   await flushSave();
-  Q.exporting = true;
-  $('qt').classList.add('busy');
   // Copy Video is usually ready already; only show progress if it takes a moment
   const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
   const r = await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
@@ -1276,6 +1282,8 @@ async function replaceOriginal() {
   await flushSave();
   if (Q.loaded !== tab) return;
   const start = Q.tin, end = Q.tout;
+  // cancelled or failed, everything is as it was: changes in Edit that aren't saved yet and the undo steps too
+  const was = { st: tabState(), hold: Q.hold, base: Q.editBase, hist: Q.hist, future: Q.future };
   // the file can't be in use while it's replaced
   Q.gen++;
   closeMedia();
@@ -1298,9 +1306,14 @@ async function replaceOriginal() {
     tab.st = null; tab.peaks = null; tab.strip = null;
     if (L.data) L.dirty = true;
     updateCardEdit(c);
-  }
+  } else tab.st = was.st;
   Q.loaded = null;
   await load(tab);
+  if ((!r.ok || r.cancelled) && Q.loaded === tab && Q.info) {
+    if (was.hold && Q.hold) Q.editBase = was.base;
+    Q.hist = was.hist; Q.future = was.future;
+    FX.renderTools(); showSaveState();
+  }
   if (!r.ok) done({ title: "Couldn't replace it", detail: r.error, cls: 'err', ms: 15000 });
   else if (!r.cancelled) done({ title: 'Original replaced', detail: `${c.name}  ·  ${fmtSize(r.size)}  ·  ${fmtLen(r.duration)}`, ms: 9000 });
 }

@@ -40,6 +40,7 @@ const CROPS = [[0, 'Free'], ['orig', 'Original'], [16 / 9, '16:9'], [9 / 16, '9:
 const SHAPES = [['rect', 'Box'], ['round', 'Rounded'], ['ellipse', 'Circle'], ['line', 'Line'], ['arrow', 'Arrow']];
 const FADE = 0.5;
 const SNAP = 8;          // pixels
+const ZOOM_MIN = 0.1;    // the smallest zoom box: 10x, the most the export (ffmpeg's zoompan) can do
 const MIN_SPAN = 1;      // the most the timeline zooms in: this many seconds across
 
 export const emptyFx = () => ({ crop: null, layers: [], sounds: [], vpts: {}, fades: {}, vtracks: [], atracks: [], cuts: {} });
@@ -74,7 +75,7 @@ export function zoomAt(layers, t, vtracks) {
     const e = smooth(Math.min(rin, rout)), bx = zoomBoxAt(z, t);
     w -= e * (1 - bx.w); x += e * bx.x; y += e * bx.y;
   }
-  w = clamp(w, 0.02, 1);
+  w = clamp(w, ZOOM_MIN, 1);
   return { x: clamp(x, 0, 1 - w), y: clamp(y, 0, 1 - w), w, h: w };
 }
 export function outSize(info, crop) {
@@ -516,7 +517,7 @@ export function createFx(ctx) {
       // a corner: the opposite corner stays put
       const b0 = d.b0, ax = d.mode.includes('w') ? b0.x + b0.w : b0.x, ay = d.mode.includes('n') ? b0.y + b0.h : b0.y;
       let w = Math.max(0.01, Math.abs(p.x - ax)), hh = Math.max(0.01, Math.abs(p.y - ay));
-      if (l.type === 'zoom') { w = hh = clamp(Math.max(w, hh), 0.05, 1); }
+      if (l.type === 'zoom') { w = hh = clamp(Math.max(w, hh), ZOOM_MIN, 1); }
       else if (l.type === 'image' || l.type === 'text') { const r = b0.h / b0.w; if (w * r > hh) hh = w * r; else w = hh / r; }
       const b = { x: p.x < ax ? ax - w : ax, y: p.y < ay ? ay - hh : ay, w, h: hh };
       if (l.type === 'zoom' || l.type === 'blur') l.box = keepInside(b);
@@ -590,8 +591,9 @@ export function createFx(ctx) {
     ctx.pause();
     let l = selected();
     if (!l || l.type !== 'draw') {
-      l = F.fx.layers.find(x => x.type === 'draw' && Q.t >= x.start && Q.t < x.end && !vHidden(x));
-      if (!l) { l = place({ id: uid(), type: 'draw', start: Q.tin, end: Q.tout, strokes: [] }); F.fx.layers.push(l); }
+      const t = phT(); // (drawings are on the timeline, like text)
+      l = F.fx.layers.find(x => x.type === 'draw' && t >= x.start && t < x.end && !vHidden(x));
+      if (!l) { l = place({ id: uid(), type: 'draw', ...whole(), strokes: [] }); F.fx.layers.push(l); }
     }
     F.sel = l.id; F.tool = 'draw';
     changed();
@@ -672,7 +674,13 @@ export function createFx(ctx) {
     if (kind === 'z' || kind === 'sp') {
       x.track = 0;
       const s = fitAt(kind, 0, sp.start, len, x.id);
-      if (s != null) setStart(x, s);
+      if (s != null) { setStart(x, s); return x; }
+      // no gap that long nearby: shorter, when there's a gap right there; else there's no room (null)
+      let hi = limit(kind);
+      for (const o of onTrack(kind, 0, x.id)) { if (o.start <= sp.start && o.end > sp.start) return null; if (o.start > sp.start) hi = Math.min(hi, o.start); }
+      if (hi - sp.start < 0.2) return null;
+      x.end = hi;
+      if (kind === 'z') { x.ein = Math.min(x.ein, (hi - x.start) / 2); x.eout = Math.min(x.eout, (hi - x.start) / 2); if (x.steps) { x.steps = x.steps.filter(st => st.t < hi); if (!x.steps.length) delete x.steps; } }
       return x;
     }
     const n = Math.max(0, ...pool(kind).filter(y => y.id !== x.id).map(y => (y.track | 0) + 1));
@@ -681,6 +689,8 @@ export function createFx(ctx) {
     }
     return x;
   }
+
+  const noRoom = x => ctx.status(`There's ${x.type === 'zoom' ? 'a zoom' : 'a speed part'} there already. Move the playhead past it, or make it shorter first.`, null, 5000);
 
   // ---------- adding things ----------
   // new things start at the playhead (a few seconds long, inside the trim); blur and pictures cover
@@ -697,7 +707,7 @@ export function createFx(ctx) {
     // opt.t is a timeline time
     if (opt.t != null) { const len = l.end - l.start, s = clamp(clipKind(l) ? M().toClip(opt.t) : opt.t, 0, Math.max(0, limit(kindOf(l)) - len)); l.start = s; l.end = s + len; }
     if (opt.track != null && kindOf(l) === 'v' && free('v', opt.track, l.start, l.end - l.start, l.id)) l.track = opt.track;
-    else place(l);
+    else if (!place(l)) { noRoom(l); return; }
     F.fx.layers.push(l); F.sel = l.id; F.tool = null;
     if (nowIn(l) < l.start || nowIn(l) >= l.end) seekOwn(l, l.start + 0.001);
     changed();
@@ -779,8 +789,8 @@ export function createFx(ctx) {
     if (isSound(x)) {
       const cut = x.from + (t - x.at);
       b.at = t; b.from = cut; x.to = cut;
-      b.pts = (x.pts || []).filter(p => p[0] >= t - x.at).map(([dt, v]) => [dt - (t - x.at), v]);
-      x.pts = (x.pts || []).filter(p => p[0] < t - x.at);
+      const pts = x.pts || [], d = t - x.at;
+      x.pts = cutPts(pts, 0, d); b.pts = cutPts(pts, d, b.to - b.from + d);
       F.fx.sounds.push(b);
       ctx.audioChanged();
     } else {
@@ -805,7 +815,7 @@ export function createFx(ctx) {
     const sp = span(x), len = sp.end - sp.start, kind = kindOf(x);
     const s = fitAt(kind, x.track | 0, sp.end, len, null);
     if (s != null && Math.abs(s - sp.end) < 1e-6) setStart(b, s);
-    else { setStart(b, sp.start); b.track = -1; place(b); }
+    else { setStart(b, sp.start); b.track = -1; if (!place(b)) { noRoom(b); return; } }
     (kind === 'a' ? F.fx.sounds : F.fx.layers).push(b);
     F.sel = b.id;
     if (kind === 'a') ctx.audioChanged();
@@ -824,7 +834,7 @@ export function createFx(ctx) {
     const sp = span(b), len = sp.end - sp.start;
     const kind = kindOf(b);
     setStart(b, clamp(nowIn(b), 0, Math.max(0, limit(kind) - len)));
-    if (!free(kind, b.track | 0, span(b).start, len, null)) { b.track = -1; place(b); }
+    if (!free(kind, b.track | 0, span(b).start, len, null)) { b.track = -1; if (!place(b)) { noRoom(b); return true; } }
     (kind === 'a' ? F.fx.sounds : F.fx.layers).push(b);
     F.sel = b.id;
     if (kind === 'a') ctx.audioChanged();
@@ -1176,8 +1186,8 @@ export function createFx(ctx) {
   // isn't decoded yet borrows the nearest kept one. The grid's step snaps to quarter-octave zoom levels
   // (rounded down, so tiles overlap a little and never leave gaps), so small zoom changes reuse frames.
   const TH_MAX = 400;
-  const TH = { key: '', frames: new Map(), want: [], fw: 0, fh: 0, busy: false };
-  function resetThumbs() { TH.key = ''; TH.frames.clear(); TH.want = []; clearTimeout(F.thumbTimer); }
+  const TH = { key: '', frames: new Map(), none: new Set(), want: [], fw: 0, fh: 0, busy: false }; // none: no picture there
+  function resetThumbs() { TH.key = ''; TH.frames.clear(); TH.none.clear(); TH.want = []; clearTimeout(F.thumbTimer); }
   function thumbGrid(w, hh) {
     const p = Q.player;
     if (!p || !p.width || !p.height) return null;
@@ -1205,7 +1215,7 @@ export function createFx(ctx) {
     for (let k = k0; k <= k1; k++) {
       const t = Math.min(Q.dur - 0.05, m.toClip((k + 0.5) * G.td)), id = G.lvl + ':' + Math.round(t * 50);
       let f = TH.frames.get(id);
-      if (!f) { want.push({ id, t }); f = nearestThumb(t, G.td); }
+      if (!f) { if (!TH.none.has(id)) want.push({ id, t }); f = nearestThumb(t, G.td); }
       if (f) g.drawImage(f.img, Math.round((k * G.td - F.v.t0) * G.pps * dpr), 0, fw, fh);
     }
     // the middle of the view first
@@ -1230,7 +1240,10 @@ export function createFx(ctx) {
           TH.frames.set(batch[i].id, { t: batch[i].t, img: cv });
           if (TH.frames.size > TH_MAX) TH.frames.delete(TH.frames.keys().next().value);
         });
-        if (TH.key === key) redrawThumbs();
+        if (TH.key !== key) continue;
+        // a time with no picture isn't asked for again (the plain player makes none at all: asking forever froze the app)
+        for (const x of batch) if (!TH.frames.has(x.id)) TH.none.add(x.id);
+        redrawThumbs();
       }
     } catch (e) { /* the clip closed while decoding */ }
     TH.busy = false;
@@ -1461,7 +1474,7 @@ export function createFx(ctx) {
     } else if (isSound(x)) {
       const len = o.to - o.from;
       const rm = room('a', x.track | 0, x, o);
-      if (d.g === 's') { const a2 = clamp(snapOwn(x, o.at + dt, e), Math.max(o.at - o.from, rm.lo), o.at + len - 0.1); x.from = o.from + (a2 - o.at); x.at = Math.max(0, a2); x.pts = shiftPts(o.pts, o.at - a2, x.to - x.from); }
+      if (d.g === 's') { const a2 = clamp(snapOwn(x, o.at + dt, e), Math.max(o.at - o.from, rm.lo), o.at + len - 0.1); x.from = o.from + (a2 - o.at); x.at = Math.max(0, a2); x.pts = a2 >= o.at ? cutPts(o.pts, a2 - o.at, len) : (o.pts || []).map(([dt, v]) => [r4(dt + o.at - a2), v]); }
       else if (d.g === 'e') { const end = clamp(snapOwn(x, o.at + len + dt, e), o.at + 0.1, Math.min(M().outDur, o.at + (o.dur - o.from), rm.hi)); x.to = o.from + (end - o.at); }
     } else {
       const k = d.kind;
@@ -1503,7 +1516,16 @@ export function createFx(ctx) {
   }
   // a block dragged up or down onto another row counts as moved even before it moves in time
   const rowChange = (e, d) => d.g === 'move' && d.kind !== 'z' && d.kind !== 'sp' && !d.kind.startsWith('p:') && (() => { const r = tracksEl.querySelector(`.trk-b[data-id="${d.x.id}"]`); if (!r) return false; const rr = r.closest('.trow').getBoundingClientRect(); return e.clientY < rr.top || e.clientY >= rr.bottom; })();
-  const shiftPts = (pts, by, len) => (pts || []).map(([dt, v]) => [r4(dt + by), v]).filter(p => p[0] >= 0 && p[0] <= len);
+  // the volume points of the part a..b of a sound, counted from a. Where the line is cut it gets a point, so the
+  // part sounds the same as before.
+  function cutPts(pts, a, b) {
+    if (!pts || !pts.length) return [];
+    const out = pts.filter(p => p[0] >= a && p[0] <= b).map(([dt, v]) => [r4(dt - a), v]);
+    const edge = (at, d) => { if (!out.some(p => Math.abs(p[0] - d) < 0.0005)) out.push([r4(d), Math.round(curveAt(pts, at) * 1000) / 1000]); };
+    if (pts[0][0] < a) edge(a, 0);
+    if (pts[pts.length - 1][0] > b) edge(b, b - a);
+    return out.sort((p, q) => p[0] - q[0]);
+  }
   const endTracks = async () => {
     const d = F.drag;
     if (!d || !d.tl) return;
@@ -1849,7 +1871,7 @@ export function createFx(ctx) {
     if (t <= z.start + 0.1 || t >= z.end - 0.1) { ctx.status('Move the playhead inside the zoom to add a step there.', null, 4000); return; }
     if ((z.steps || []).some(st => Math.abs(st.t - t) < 0.1)) { ctx.status('There is a step there already.', null, 3000); return; }
     // the new step zooms in further on the same spot: three quarters of what's showing, same middle
-    const b = zoomBoxAt(z, t), w = clamp(b.w * 0.75, 0.05, 1), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    const b = zoomBoxAt(z, t), w = clamp(b.w * 0.75, ZOOM_MIN, 1), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
     const st = { t: r4(t), ease: 0.4, box: keepInside({ x: cx - w / 2, y: cy - w / 2, w, h: w }) };
     z.steps = [...(z.steps || []), st].sort((a, b2) => a.t - b2.t);
     ctx.seekTo(Math.min(z.end - 0.01, t + st.ease));
@@ -1919,6 +1941,7 @@ export function createFx(ctx) {
       const inp = h('input', 'qt-t'); inp.type = 'text'; inp.value = fmt(l[k]); inp.spellcheck = false;
       inp.addEventListener('keydown', e => { if (e.key === 'Enter') inp.blur(); if (e.key === 'Escape') { inp.value = fmt(l[k]); inp.blur(); } });
       inp.addEventListener('blur', () => {
+        if (inp.value === fmt(l[k])) return; // not changed (the box shows hundredths, the time is finer)
         const t = parse(inp.value);
         if (isNaN(t)) { inp.value = fmt(l[k]); return; }
         const s = k === 'start' ? clamp(t, 0, l.end - 0.1) : l.start, en = k === 'end' ? clamp(t, l.start + 0.1, limit(kindOf(l))) : l.end;

@@ -58,16 +58,15 @@ class Session {
     const s = new Session();
     s.reader = reader;
     s.byPath = new Map();
-    try {
-      for (const sp of specs) await s.add(sp);
-    } catch (e) {
-      s.close();
-      throw e;
-    }
+    s.bad = new Set(); // files that can't be read
+    let err = null, ok = 0;
+    for (const sp of specs) { try { await s.add(sp); ok++; } catch (e) { err = e; } } // one bad sound doesn't silence the rest
+    if (err && !ok) { s.close(); throw err; }
     return s;
   }
   async add(sp) {
     let entry = this.byPath.get(sp.path);
+    if (this.bad.has(sp.path)) return false;
     if (!entry) {
       const reader = this.reader;
       const input = new Input({
@@ -79,7 +78,7 @@ class Session {
         }),
       });
       this.inputs.push(input);
-      entry = { tracks: await input.getAudioTracks() };
+      try { entry = { tracks: await input.getAudioTracks() }; } catch (e) { if (!this.closed) this.bad.add(sp.path); throw e; }
       this.byPath.set(sp.path, entry);
     }
     const tr = entry.tracks[sp.index || 0];

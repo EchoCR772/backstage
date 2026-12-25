@@ -294,6 +294,7 @@ export class GpuPlayer {
     try {
       const track = await input.getPrimaryVideoTrack();
       if (!track || !(await track.canDecode())) throw new Error("This video can't be decoded on the graphics card.");
+      if (track.rotation) throw new Error('A video stored on its side: the plain player turns it upright.');
       const p = new GpuPlayer();
       p.input = input;
       p.track = track;
