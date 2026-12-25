@@ -102,6 +102,7 @@ const icoSpan = name => { const s = document.createElement('span'); s.className 
 // ---------- formats ----------
 const fmt = t => {
   if (!isFinite(t) || t < 0) t = 0;
+  t = Math.round(t * 100) / 100; // first, or 59.997 reads 0:60.00
   const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
   const ss = (s < 10 ? '0' : '') + s.toFixed(2);
   return h ? `${h}:${m < 10 ? '0' : ''}${m}:${ss}` : `${m}:${ss}`;

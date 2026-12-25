@@ -87,7 +87,7 @@ async function qtHide() {
   if (!Q.tab) return true;
   if (!(await canLeave())) return false;
   closeTab(Q.tab);
-  return true;
+  return !Q.tab; // still here: leaving during an export only stops the export
 }
 window.qtHide = qtHide;
 window.qtIsOpen = () => Q.visible;
@@ -122,6 +122,8 @@ function showEditor(on) {
     if (L.dirty) loadLibrary();
   }
   $('libtab').classList.toggle('active', !on);
+  if (!on) L.wide = false;
+  squeeze();
   sideMode();
 }
 
@@ -165,6 +167,7 @@ async function load(tab, el) {
   if (r.ok && r.saving) {
     const since = Date.now();
     while (r.ok && r.saving) {
+      if (Date.now() - since > 300 && !$('qtmsg').textContent) emptyEditor();
       if (Date.now() - since > 300) $('qtmsg').textContent = "Still saving... It opens by itself when it's done.";
       await new Promise(res => setTimeout(res, 250));
       if (gen !== Q.gen) return;
@@ -173,7 +176,7 @@ async function load(tab, el) {
     }
     $('qtmsg').textContent = '';
   }
-  if (!r.ok) { status(r.error, 'err'); return; }
+  if (!r.ok) { emptyEditor(); $('qtmsg').textContent = "This clip can't be opened."; status(r.error, 'err'); return; }
   const info = Q.info = r.info;
   if (r.title !== undefined && r.title !== c.title) { c.title = r.title; showHead(); }
   Q.dur = info.duration || c.duration || 0;
@@ -232,6 +235,15 @@ async function load(tab, el) {
   startFrames();
   // the clips before and after this one in the list are checked next, for stepping through them
   for (const d of [1, -1]) { const n = neighbor(d); if (n && n.origin === 'encore' && n.kind !== 'export' && n.size > 0) T.silenceFirst(n.path); }
+}
+// no clip to show (it can't be opened, or is still being saved): nothing of the last one stays on screen
+function emptyEditor() {
+  freshCanvas().hidden = true;
+  Q.dur = Q.tin = Q.tout = Q.t = 0; Q.groups = []; Q.speed = 1; Q.peaks = null;
+  FX.load(null);
+  setLevel('trim', true);
+  renderSpeed(); layoutLane();
+  $('qttot').textContent = fmt(0);
 }
 // Encore clips: rows whose tracks have no sound at all (main checks every sample; a single non-zero one
 // keeps the row) fold away under one line in the side panel and on Edit's timeline
@@ -465,12 +477,30 @@ const qls = (k, d) => { try { const v = localStorage.getItem(k); return v === nu
 const qlsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
 const UI = { clipsW: qls('qtClipsW', 250), sideW: qls('qtSideW', 330), tlH: qls('qtTlH', 330) };
 const qbox = $('qt').querySelector('.qt-box');
+// In a short window Edit's timeline leaves room above it for the tabs, the picture and Properties
+const TOP_MIN = 338;
+const tlShown = () => Math.min(UI.tlH, Math.max(200, innerHeight - 40 - TOP_MIN));
+// In a narrow one the sidebar (and Trim's clip list with it) goes down to pictures while the editor is
+// open, when less than MID_MIN would be left for the video. Your own choice for the sidebar isn't changed.
+const MID_MIN = 400;
+function squeeze() {
+  const on = Q.visible && !L.side.collapsed && !L.wide && innerWidth - L.side.w - UI.clipsW - UI.sideW < MID_MIN;
+  if (on === !!L.squeezed) return;
+  L.squeezed = on;
+  applySide(); // (comes back through qtSideChanged)
+}
+let winW = innerWidth;
+window.addEventListener('resize', () => {
+  if (innerWidth !== winW) { winW = innerWidth; L.wide = false; }
+  squeeze();
+  applyUi();
+});
 function applyUi() {
-  qbox.classList.toggle('mini', L.side.collapsed && Q.level !== 'edit');
+  qbox.classList.toggle('mini', sideShut() && Q.level !== 'edit');
   qbox.style.setProperty('--qtclipsw', UI.clipsW + 'px');
   qbox.style.setProperty('--qtside', UI.sideW + 'px');
-  qbox.style.setProperty('--qttl', UI.tlH + 'px');
-  document.documentElement.style.setProperty('--qttlh', UI.tlH + 'px'); // in Edit the sidebar stops above the timeline
+  qbox.style.setProperty('--qttl', tlShown() + 'px');
+  document.documentElement.style.setProperty('--qttlh', tlShown() + 'px'); // in Edit the sidebar stops above the timeline
 }
 applyUi();
 const saveUi = () => { qlsSet('qtClipsW', UI.clipsW); qlsSet('qtSideW', UI.sideW); qlsSet('qtTlH', UI.tlH); };
@@ -1216,7 +1246,7 @@ async function exportAs(as, dest, target) {
   $('qtbar').hidden = true;
   if (!Q.loaded) return;
   if (!r.ok) { done({ title: "Couldn't " + (dest === 'clipboard' ? 'copy it' : 'export it'), detail: r.error, cls: 'err', ms: 15000 }); return; }
-  if (r.cancelled) { status(''); return; }
+  if (r.cancelled) { status(dest === 'clipboard' ? 'Stopped. Nothing was copied.' : 'Export stopped.', '', 5000); return; }
   const file = r.out.split(/[\\/]/).pop();
   if (dest === 'clipboard') {
     done({ title: as === 'audio' ? 'Audio copied' : 'Copied', detail: `${file}  ·  ${fmtSize(r.size)}`,
@@ -1335,6 +1365,7 @@ const KEYS = () => [['Space', 'Play / pause'], ['I  O', 'Set start / end at the 
   ['E', 'Edit / back to Trim'], ['T G S A', 'Edit: text, picture, shape, add audio'], ['V  C', 'Edit: select / razor (cut)'], ['Del', 'Delete the selected effect'], ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], [',  .', 'One frame back / forward'], ['←  →', 'One frame (Shift = 1 second)'],
   ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Jump to start / end of the trim'], ['F', 'Full screen (Esc leaves)'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
   ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
+window.qtKeys = KEYS; // the ☰ menu's Keyboard Shortcuts lists them too
 $('qthelp').onclick = e => {
   e.stopPropagation();
   if ($('qthelpbox')) { closeHelp(); return; }
@@ -1381,6 +1412,7 @@ function onKey(e) {
   if (ctrl && !e.shiftKey && !e.altKey && FX.onCtrl(e, k)) { e.preventDefault(); return; }
   if (ctrl && k === 'c') { if (String(window.getSelection())) return; e.preventDefault(); exportAs('video', 'clipboard'); return; }
   if (ctrl && k === 'v') { pasteKey(); return; }
+  if (ctrl && k === 'f') { e.preventDefault(); findClips(); return; }
   if (k === 'f2') { e.preventDefault(); editTitle(); return; }
   if (ctrl || e.altKey || !Q.dur || Q.exporting) return;
   if (FX.onKey(e, k)) { e.preventDefault(); return; }

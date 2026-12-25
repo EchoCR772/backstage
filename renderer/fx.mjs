@@ -1655,9 +1655,11 @@ export function createFx(ctx) {
   function renderTabs() {
     const rail = $('edittabs');
     if (!rail) return;
+    const short = rail.classList.contains('short');
     rail.replaceChildren(...TABS.map(([id, label, icon]) => {
       const r = h('div', 'game etab' + (id === F.tab && !F.panelOff ? ' on' : ''));
       r.dataset.tab = id;
+      if (short) r.dataset.railTip = label; // the rail has no room for the labels
       const av = h('div', 'gav ico-av'); av.append(icoSpan(icon));
       const txt = h('div', 'gtext'); txt.append(h('span', 'gname', label));
       r.append(av, txt, h('span', 'elabel', label));
@@ -1665,6 +1667,14 @@ export function createFx(ctx) {
       return r;
     }));
   }
+  // all five fit above the timeline: in a short window the rows (and the rail's labels) give way
+  if ($('edittabs')) new ResizeObserver(() => {
+    const rail = $('edittabs'), room = rail.clientHeight - 16;
+    if (room <= 0) return;
+    const row = Math.max(30, Math.min(64, Math.floor(room / TABS.length)));
+    rail.style.setProperty('--etab', row + 'px');
+    if (rail.classList.contains('short') !== row < 64) { rail.classList.toggle('short', row < 64); renderTabs(); }
+  }).observe($('edittabs'));
   function pickTab(id) {
     if (id === F.tab && !F.panelOff) F.panelOff = true;
     else { F.tab = id; F.panelOff = false; lsSet('fxTab', id); }
@@ -1790,10 +1800,10 @@ export function createFx(ctx) {
   }
   function colorRow(box, cur, set) {
     const r = h('div', 'fx-prow');
-    r.append(h('span', 'fx-plabel', 'Colour'));
+    r.append(h('span', 'fx-plabel', 'Color'));
     const cs = h('div', 'fx-swatches');
     for (const c of SWATCHES) { const b = h('button', 'fx-sw' + (c === cur ? ' on' : '')); b.style.background = c; b.title = c; b.onclick = () => { set(c); changed(); }; cs.append(b); }
-    const pk = h('input', 'fx-swpick'); pk.type = 'color'; pk.value = cur; pk.title = 'Any colour';
+    const pk = h('input', 'fx-swpick'); pk.type = 'color'; pk.value = cur; pk.title = 'Any color';
     pk.oninput = () => { set(pk.value); bump(); }; pk.onchange = () => changed();
     cs.append(pk); r.append(cs); box.append(r);
   }

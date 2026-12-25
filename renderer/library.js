@@ -128,6 +128,7 @@ async function checkUpdates() {
   if (u.state === 'available') { updateBox(); return; }
   if (u.state === 'ready') { libToast(`${u.version} is ready. Restart to update.`); return; }
   checkingByHand = true;
+  libToast('Checking for updates...');
   T.updateCheck();
 }
 $('updbtn').onclick = () => {
@@ -197,6 +198,33 @@ async function releasesBetween(from, to, fallback) {
   }
   return fallback ? [{ version: fallback.version, notes: fallback.notes }] : null;
 }
+// While a dialog (or Settings) is open the keyboard stays in it: Tab goes round its own controls, and the
+// function it returns puts the focus back where it was. `ov` is the full window, `box` the panel on it.
+const focusHolds = [];
+function holdFocus(ov, box) {
+  const before = document.activeElement, ring = !!before && before.matches(':focus-visible');
+  focusHolds.push(ov);
+  box.tabIndex = -1;
+  const key = e => {
+    if (e.key !== 'Tab' || focusHolds[focusHolds.length - 1] !== ov) return;
+    const all = [...box.querySelectorAll('button,input,textarea,select')].filter(x => !x.disabled && x.tabIndex >= 0 && x.getClientRects().length);
+    if (!all.length) { e.preventDefault(); return; }
+    const first = all[0], last = all[all.length - 1], at = document.activeElement;
+    if (!box.contains(at) || at === box || at === (e.shiftKey ? first : last)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+  };
+  window.addEventListener('keydown', key, true);
+  box.focus({ preventScroll: true });
+  return () => {
+    window.removeEventListener('keydown', key, true);
+    const i = focusHolds.indexOf(ov);
+    if (i >= 0) focusHolds.splice(i, 1);
+    if (!ov.contains(document.activeElement) && document.activeElement !== document.body) return; // it has moved on already
+    document.activeElement.blur();
+    if (before && before.isConnected && !ov.contains(before)) before.focus({ preventScroll: true, focusVisible: ring }); // (no ring where there was none)
+  };
+}
+// Enter on a button you've moved to presses that button, not the dialog's main one
+const onOwnButton = (ov, main) => { const a = document.activeElement; return !!a && a.tagName === 'BUTTON' && a !== main && ov.contains(a); };
 // "Update available": what's new since your version, the size, Download / Later
 async function updateBox() {
   if (document.querySelector('.modal.upd')) return;
@@ -212,8 +240,9 @@ async function updateBox() {
   box.append(x, h('h2', '', 'Update available'), sub, body, row);
   ov.append(box); document.body.append(ov);
   requestAnimationFrame(() => ov.classList.add('on'));
-  const done = () => { document.removeEventListener('keydown', key, true); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
-  const key = e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); later.click(); } else if (e.key === 'Enter') { e.preventDefault(); go.click(); } };
+  const free = holdFocus(ov, box);
+  const done = () => { document.removeEventListener('keydown', key, true); free(); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
+  const key = e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); later.click(); } else if (e.key === 'Enter' && !onOwnButton(ov, go)) { e.preventDefault(); go.click(); } };
   document.addEventListener('keydown', key, true);
   x.onclick = () => later.click();
   ov.addEventListener('pointerdown', e => { if (e.target === ov && e.button === 0) later.click(); });
@@ -250,8 +279,9 @@ function infoBox(title, body) {
   box.append(x, h('h2', '', title), content);
   ov.append(box); document.body.append(ov);
   requestAnimationFrame(() => ov.classList.add('on'));
-  const done = () => { document.removeEventListener('keydown', key, true); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
-  const key = e => { e.stopPropagation(); if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); done(); } };
+  const free = holdFocus(ov, box);
+  const done = () => { document.removeEventListener('keydown', key, true); free(); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
+  const key = e => { e.stopPropagation(); if (e.key === 'Escape' || (e.key === 'Enter' && !onOwnButton(ov))) { e.preventDefault(); done(); } };
   document.addEventListener('keydown', key, true);
   x.onclick = done;
   ov.addEventListener('pointerdown', e => { if (e.target === ov && e.button === 0) done(); });
@@ -274,7 +304,8 @@ function dialog(title, cls = '') {
   box.append(x, h('h2', '', title), body);
   ov.append(box); document.body.append(ov);
   requestAnimationFrame(() => ov.classList.add('on'));
-  const done = () => { document.removeEventListener('keydown', key, true); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
+  const free = holdFocus(ov, box);
+  const done = () => { document.removeEventListener('keydown', key, true); free(); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
   const key = e => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') { e.preventDefault(); done(); } e.stopPropagation(); return; }
     e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); done(); }
@@ -332,7 +363,7 @@ function aboutBox() {
   const link = (text, url) => { const a = h('button', 'linkbtn', text); a.onclick = () => T.openUrl(url); return a; };
   const p = (...kids) => { const e = h('p'); e.append(...kids); return e; };
   infoBox(`${T.appName} ${appVersion}`, [
-    p('Trim and share your NVIDIA and Discord clips. Made by Echo.'),
+    p('Trim and share your game clips. Made by Echo.'),
     p(link('github.com/EchoCR772/backstage', 'https://github.com/EchoCR772/backstage')),
     h('h3', '', 'Open-source parts'),
     p('FFmpeg (GPL v3), used to read and make videos. Source: ', link('ffmpeg.org', 'https://ffmpeg.org/download.html'), ', build: ', link('ffmpeg-static', 'https://github.com/eugeneware/ffmpeg-static')),
@@ -341,22 +372,13 @@ function aboutBox() {
 }
 
 function shortcutsBox() {
-  const rows = [['Ctrl+O', 'Open a video'], ['Ctrl+B', 'Show / hide Your Library'], ['Ctrl+= / - / 0', 'Zoom in / out / actual size'], ['F11', 'Full screen'], ['Ctrl+V', 'Open a video copied in File Explorer'], ['Ctrl+F', 'Search'], ['Ctrl+A', 'Select all clips'], ['Delete', 'Delete the selected clips'],
-    ['F2', 'Rename'], ['Alt+Left / Right', 'Back / forward'], ['Ctrl+,', 'Settings'], ['', ''], ['Space', 'Play / pause (editor)'], ['I  O', 'Set start / end at the playhead'],
-    [',  .', 'One frame back / forward'], ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Start / end of the trim'], ['Ctrl+C', 'Copy the trimmed clip'], ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
-  hideMenu();
-  const ov = h('div', 'modal-ov'), box = h('div', 'modal wide');
-  const x = h('button', 'modal-x'); x.append(icoSpan('x'));
+  if (document.querySelector('.modal .keys')) return;
+  const rows = [['Ctrl+O', 'Open a video'], ['Ctrl+V', 'Open a video copied in File Explorer'], ['Ctrl+F', 'Search'], ['Ctrl+A', 'Select all clips'], ['Ctrl+C', 'Copy the selected clips'], ['Delete', 'Delete the selected clips'], ['F2', 'Rename'],
+    ['Alt+Left / Right', 'Back / forward'], ['Ctrl+B', 'Show / hide Your Library'], ['Ctrl+,', 'Settings'], ['Ctrl+= / - / 0', 'Zoom in / out / actual size'], ['F11', 'Full screen'], ['Ctrl+/', 'This list'],
+    ['', 'In the editor'], ...(window.qtKeys ? window.qtKeys() : [])];
   const grid = h('div', 'keys');
-  for (const [k, d] of rows) { if (!k) { grid.append(h('div', 'keysep'), h('div', 'keysep')); continue; } grid.append(h('kbd', '', k), h('span', '', d)); }
-  box.append(x, h('h2', '', 'Keyboard shortcuts'), grid);
-  ov.append(box); document.body.append(ov);
-  requestAnimationFrame(() => ov.classList.add('on'));
-  const done = () => { document.removeEventListener('keydown', key, true); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
-  const key = e => { e.stopPropagation(); if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); done(); } };
-  document.addEventListener('keydown', key, true);
-  x.onclick = done;
-  ov.addEventListener('pointerdown', e => { if (e.target === ov && e.button === 0) done(); });
+  for (const [k, d] of rows) { if (!k) { grid.append(h('h3', '', d)); continue; } grid.append(h('kbd', '', k), h('span', '', d)); }
+  infoBox('Keyboard shortcuts', [grid]);
 }
 // the menu at the top left: Settings first, one click away (as in Encore, his call Dec 20), then the rest
 $('appmenu').onclick = e => {
@@ -385,11 +407,11 @@ $('appmenu').onclick = e => {
       { text: 'Select All', hint: 'Ctrl+A', run: () => selectAll(), disabled: ed },
       { text: 'Clear Selection', hint: 'Esc', run: () => clearSel(), disabled: ed || !sel.length },
       '-',
-      { text: 'Find...', hint: 'Ctrl+F', run: () => showLibrary().then(() => { $('libsearch').focus(); $('libsearch').select(); }) },
+      { text: 'Find...', hint: 'Ctrl+F', run: findClips },
     ] },
     { text: 'View', sub: [
-      { text: 'Your Library', hint: 'Ctrl+B', check: !L.side.collapsed, run: () => toggleSidebar() },
-      { text: 'Folders', check: L.folderOpen && !L.side.collapsed, run: () => { if (L.side.collapsed) { L.side.collapsed = false; applySide(); saveLibPrefs(); L.folderOpen = true; } else L.folderOpen = !L.folderOpen; $('folderbox').classList.toggle('open', L.folderOpen); } },
+      { text: 'Your Library', hint: 'Ctrl+B', check: !sideShut(), run: () => toggleSidebar() },
+      { text: 'Folders', check: L.folderOpen && !sideShut(), run: () => { if (sideShut()) { openSide(); L.folderOpen = true; } else L.folderOpen = !L.folderOpen; $('folderbox').classList.toggle('open', L.folderOpen); } },
       '-',
       { text: 'Zoom In', hint: 'Ctrl+=', run: () => T.win('zoom-in') },
       { text: 'Zoom Out', hint: 'Ctrl+-', run: () => T.win('zoom-out') },
@@ -598,7 +620,7 @@ async function reportCard(dir) {
   if (!r.ok || !r.show) return;
   if (!$('setov').hidden) { L.pendingCard = dir; return; }
   document.querySelectorAll('.rcard').forEach(e => e.remove());
-  if (!L.side.collapsed && !L.folderOpen) { L.folderOpen = true; $('folderbox').classList.add('open'); }
+  if (!sideShut() && !L.folderOpen) { L.folderOpen = true; $('folderbox').classList.add('open'); }
   const card = h('div', 'rcard');
   const x = h('button', 'rc-x'); x.append(icoSpan('x')); x.title = "Don't show this again";
   const see = h('button', 'btn sm primary', "See what's sent");
@@ -636,7 +658,8 @@ async function reportBox(dir) {
   box.append(x, h('h2', '', 'Send recording software info?'), body, row);
   ov.append(box); document.body.append(ov);
   requestAnimationFrame(() => ov.classList.add('on'));
-  const done = () => { document.removeEventListener('keydown', key, true); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
+  const free = holdFocus(ov, box);
+  const done = () => { document.removeEventListener('keydown', key, true); free(); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
   const key = e => { if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') { e.preventDefault(); done(); } e.stopPropagation(); return; } e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); done(); } };
   document.addEventListener('keydown', key, true);
   cancel.onclick = done; x.onclick = done;
@@ -714,7 +737,7 @@ function renderFolders() {
     : chosen.length <= 2 ? chosen.map(p => srcLabel(live.find(f => samePathR(f.path, p)))).join(', ') : `${chosen.length} folders`;
 }
 $('folderbtn').onclick = () => {
-  if (L.side.collapsed) { L.side.collapsed = false; applySide(); saveLibPrefs(); L.folderOpen = true; }
+  if (sideShut()) { openSide(); L.folderOpen = true; }
   else L.folderOpen = !L.folderOpen;
   $('folderbox').classList.toggle('open', L.folderOpen);
   hideTip();
@@ -790,18 +813,26 @@ document.addEventListener('pointerdown', () => { if (tip.el) { const el = tip.el
 window.addEventListener('blur', hideTip);
 
 // ---------- sidebar ----------
+// Collapsed by you (saved), or for now because the editor has no room beside it (L.squeezed, worked out in
+// quicktrim.mjs). Opening it then keeps it open (L.wide) until the window changes size.
+function sideShut() { return L.side.collapsed || !!L.squeezed; }
 applySide();
 function applySide() {
-  $('library').style.setProperty('--sidew', (L.side.collapsed ? 80 : L.side.w) + 'px');
-  document.documentElement.style.setProperty('--sidew', (L.side.collapsed ? 80 : L.side.w) + 'px'); // the editor page sits beside it
-  $('libside').classList.toggle('collapsed', L.side.collapsed);
-  if (L.side.collapsed) { L.folderOpen = false; $('folderbox').classList.remove('open'); }
-  $('sidetoggle').dataset.tip = L.side.collapsed ? 'Open Your Library' : 'Collapse Your Library';
-  $('sidetoggle').dataset.tipPos = L.side.collapsed ? 'right' : '';
+  const shut = sideShut();
+  $('library').style.setProperty('--sidew', (shut ? 80 : L.side.w) + 'px');
+  document.documentElement.style.setProperty('--sidew', (shut ? 80 : L.side.w) + 'px'); // the editor page sits beside it
+  $('libside').classList.toggle('collapsed', shut);
+  if (shut) { L.folderOpen = false; $('folderbox').classList.remove('open'); }
+  $('sidetoggle').dataset.tip = shut ? 'Open Your Library' : 'Collapse Your Library';
+  $('sidetoggle').dataset.tipPos = shut ? 'right' : '';
   if (tip.el === $('sidetoggle')) showTip($('sidetoggle'));
   if (window.qtSideChanged) window.qtSideChanged(); // the editor's clip list goes with it
 }
-function toggleSidebar() { L.side.collapsed = !L.side.collapsed; applySide(); saveLibPrefs(); }
+function openSide() { L.side.collapsed = false; L.squeezed = false; L.wide = true; applySide(); saveLibPrefs(); }
+function toggleSidebar() {
+  if (sideShut()) { openSide(); return; }
+  L.side.collapsed = true; applySide(); saveLibPrefs();
+}
 $('sidetoggle').onclick = toggleSidebar;
 
 // drag the edge to resize; drag it narrow enough and it collapses
@@ -814,7 +845,7 @@ $('sidegrip').addEventListener('pointerdown', e => {
   const move = ev => {
     const w = ev.clientX - left;
     if (w < 150) { if (!L.side.collapsed) { L.side.collapsed = true; applySide(); } return; }
-    L.side.collapsed = false;
+    L.side.collapsed = false; L.squeezed = false; L.wide = true;
     L.side.w = Math.min(460, Math.max(220, Math.round(w)));
     applySide();
   };
@@ -827,7 +858,7 @@ $('sidegrip').addEventListener('pointerdown', e => {
   grip.addEventListener('pointerup', up, { once: true });
   grip.addEventListener('pointercancel', up, { once: true });
 });
-$('sidegrip').addEventListener('dblclick', () => { L.side.collapsed = false; L.side.w = 300; applySide(); saveLibPrefs(); });
+$('sidegrip').addEventListener('dblclick', () => { L.side.w = 300; openSide(); });
 
 // a game's picture: its icon from Discord's game list, else a frame from its newest clip,
 // else its initials
@@ -946,7 +977,7 @@ function gameSortMenu(btn, after) {
 }
 // the sidebar: a search button that opens into a box (like Spotify's Your Library), and the sort button
 function openGameSearch() {
-  if (L.side.collapsed) { L.side.collapsed = false; applySide(); saveLibPrefs(); }
+  if (sideShut()) openSide();
   $('gsearchin').focus();
 }
 function closeGameSearch() {
@@ -1421,7 +1452,7 @@ function card(c, wave) {
     else if (L.sel.size) toggleSel(el._clip);
     else openClip(el._clip, el);
   };
-  el.addEventListener('keydown', e => { if (e.key === 'Enter') openClip(el._clip, el); });
+  el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === el) openClip(el._clip, el); }); // (not Enter on one of its buttons)
   el.addEventListener('contextmenu', e => { e.preventDefault(); showMenu(e.clientX, e.clientY, el._clip, el); });
   el.addEventListener('mouseenter', () => { schedulePreview(el, el._clip); readyDrag(el._clip, 250); silenceFirst(el._clip); });
   el.addEventListener('mouseleave', () => { if (preview.menu !== el) { if (preview.el === el && !preview.dragging) stopPreview(); else if (bar.el === el && !preview.dragging) dropBar(); clearTimeout(preview.timer); } clearTimeout(dragTimer); });
@@ -2091,8 +2122,10 @@ function confirmBox({ title, body, ok = 'Delete', danger = true, value, placehol
     ov.append(box);
     document.body.append(ov);
     requestAnimationFrame(() => ov.classList.add('on'));
+    const free = holdFocus(ov, box);
     const done = v => {
       document.removeEventListener('keydown', key, true);
+      free();
       ov.classList.remove('on');
       setTimeout(() => ov.remove(), 160);
       resolve(input ? (v ? input.value : null) : v);
@@ -2100,7 +2133,7 @@ function confirmBox({ title, body, ok = 'Delete', danger = true, value, placehol
     const key = e => {
       e.stopPropagation(); // the app's own shortcuts wait while this is open
       if (e.key === 'Escape') { e.preventDefault(); done(false); }
-      else if (e.key === 'Enter') { e.preventDefault(); done(true); }
+      else if (e.key === 'Enter' && !onOwnButton(ov, go)) { e.preventDefault(); done(true); }
     };
     document.addEventListener('keydown', key, true);
     cancel.onclick = () => done(false);
@@ -2120,12 +2153,13 @@ function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) 
     const ov = h('div', 'modal-ov'), box = h('div', 'modal choice');
     const x = h('button', 'modal-x'); x.append(icoSpan('x')); x.setAttribute('aria-label', 'Close');
     const row = h('div', 'modal-btns n' + buttons.length);
-    const done = v => { document.removeEventListener('keydown', key, true); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); resolve(v); };
+    const free = holdFocus(ov, box);
+    const done = v => { document.removeEventListener('keydown', key, true); free(); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); resolve(v); };
     const els = buttons.map(b => { const el = h('button', 'mbtn ' + (b.cls || ''), b.text); el.onclick = () => done(b.value); row.append(el); return el; });
     const key = e => {
       e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); done(null); }
-      else if (e.key === 'Enter' && document.activeElement && document.activeElement.parentElement !== row) { e.preventDefault(); done(buttons[focus].value); }
+      else if (e.key === 'Enter' && !onOwnButton(ov)) { e.preventDefault(); done(buttons[focus].value); }
     };
     box.append(x, h('h2', '', title), h('p', '', body), ...(extra ? [extra] : []), row);
     ov.append(box); document.body.append(ov);
@@ -2155,10 +2189,12 @@ async function trashClips(list) {
 // right-click a game in the sidebar: its folder(s), or (Discord, no folders) its clips
 function gameMenu(e, g) {
   e.preventDefault();
-  const clips = L.data.clips.filter(c => c.game === g.key && inFolders(c));
+  const every = L.data.clips.filter(c => c.game === g.key && inFolders(c));
+  const clips = every.filter(c => kindHas(c, L.kind)); // the ones showing with the filter above the cards, as the sidebar counts
+  const all = clips.length === 1 ? '1 clip' : `all ${clips.length} clips`;
   const dirs = new Set();
   let loose = 0;
-  for (const c of clips) {
+  for (const c of every) {
     const root = String(c.root).replace(/[\\/]+$/, ''), sep = root.includes('\\') ? '\\' : '/';
     const parts = c.path.slice(root.length + 1).split(/[\\/]/);
     if (parts.length > 1) dirs.add(root + sep + parts[0]); else loose++;
@@ -2168,12 +2204,15 @@ function gameMenu(e, g) {
   const shared = [...dirs].some(d => L.data.clips.some(c => c.game !== g.key && under(d, c.path)) || L.data.folders.some(f => samePathR(f.path, d) || under(d, f.path)));
   const items = [];
   if (dirs.size) items.push({ icon: 'folder', text: dirs.size > 1 ? 'Open folders' : 'Open folder', run: () => { for (const d of dirs) T.libAction('reveal-folder', d); } });
-  items.push({ icon: 'check', text: `Select all ${clips.length} clips`, run: () => {
+  items.push({ icon: 'check', text: `Select ${all}`, run: async () => {
+    await showLibrary(); // (from the editor)
+    if (window.qtIsOpen && window.qtIsOpen()) return; // kept editing
+    if (L.q) { L.q = $('libsearch').value = ''; renderGrid(true); }
     if (L.game !== g.key) { L.game = g.key; saveLibPrefs(); renderSide(); renderGrid(true); navCommit(); }
     selectAll();
   } });
   items.push('-');
-  if (dirs.size && !loose && !shared) {
+  if (dirs.size && !loose && !shared && clips.length === every.length) { // (not while the filter hides some of what's in it)
     items.push({ icon: 'trash', cls: 'danger', text: `Delete folder${dirs.size > 1 ? 's' : ''}`, run: async () => {
       const st = await T.libFolderStats([...dirs]);
       if (!st.ok) return libToast(st.error, 'err');
@@ -2191,7 +2230,7 @@ function gameMenu(e, g) {
       }
     } });
   } else {
-    items.push({ icon: 'trash', cls: 'danger', text: `Delete all ${clips.length} clips`, run: () => trashClips(clips) });
+    items.push({ icon: 'trash', cls: 'danger', text: `Delete ${all}`, run: () => trashClips(clips) });
   }
   openMenu(e.clientX, e.clientY, items);
 }
@@ -2229,6 +2268,22 @@ $('libsort').onclick = e => {
   $('libsort').classList.add('open');
 };
 
+// The clip a key like Delete or F2 is about when none is selected: the card under the mouse, or the one
+// reached with Tab if the mouse hasn't moved since
+let byTab = false;
+window.addEventListener('keydown', e => { if (e.key === 'Tab') byTab = true; }, true);
+window.addEventListener('pointermove', () => { byTab = false; }, { capture: true, passive: true });
+function keyClip() {
+  const a = document.activeElement, focused = a && a._clip;
+  const under = document.querySelector('#libgrid .clip:hover');
+  return byTab ? focused : (under && under._clip) || focused;
+}
+// Find...: the search box, from the editor too
+async function findClips() {
+  await showLibrary();
+  if (window.qtIsOpen && window.qtIsOpen()) return; // kept editing
+  $('libsearch').focus(); $('libsearch').select();
+}
 // keys while the library is showing
 function libKey(e) {
   const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
@@ -2237,15 +2292,16 @@ function libKey(e) {
   if (!typing && ctrl && k === 'a') { e.preventDefault(); selectAll(); return true; }
   if (!typing && k === 'delete') {
     e.preventDefault();
+    const c = keyClip();
     if (L.sel.size) trashClips(selected());
-    else if (document.activeElement && document.activeElement._clip) trashClips([document.activeElement._clip]);
-    else if (preview.el) trashClips([preview.el._clip]);
+    else if (c) trashClips([c]);
     return true;
   }
   if (!typing && k === 'f2') {
-    const c = (document.activeElement && document.activeElement._clip) || (preview.el && preview.el._clip);
+    const c = L.sel.size ? L.sel.size === 1 && selected()[0] : keyClip();
     if (c) { e.preventDefault(); renameClip(c); return true; }
   }
+  if (!typing && ctrl && k === 'c' && L.sel.size && !String(window.getSelection())) { e.preventDefault(); copyClips(selected()); return true; }
   if (k === 'escape') {
     if (!$('ctxmenu').hidden) { hideMenu(); previewUnderMouse(); }
     else if (L.sel.size) clearSel();
@@ -2258,6 +2314,7 @@ function libKey(e) {
 
 // ---------- settings (an overlay over the library) ----------
 const settingsOpen = () => !$('setov').hidden;
+let freeSettings = null;
 function openSettings() {
   hideMenu(); hideTip();
   const ov = $('setov');
@@ -2266,11 +2323,13 @@ function openSettings() {
   setNav.picked = null;
   $('setscroll').scrollTop = 0;
   requestAnimationFrame(() => ov.classList.add('on'));
+  freeSettings = holdFocus(ov, $('setov').firstElementChild);
   renderSettings();
 }
 function closeSettings() {
   const ov = $('setov');
   if (ov.hidden) return;
+  if (freeSettings) { freeSettings(); freeSettings = null; }
   ov.classList.remove('on');
   setTimeout(() => {
     if (!ov.classList.contains('on')) ov.hidden = true;
@@ -2312,6 +2371,12 @@ for (const ev of ['wheel', 'pointerdown', 'keydown']) $('setscroll').addEventLis
 async function renderSettings() {
   const r = await T.settingsGet();
   const box = $('setbody');
+  const nameOf = x => `${x.closest('.setsec')?.firstChild.textContent}/${x.textContent}`;
+  const at = box.contains(document.activeElement) ? nameOf(document.activeElement) : null; // gets the focus back below
+  // some rows fill in a moment later: the page keeps its height until then, so it doesn't move under you
+  box.style.minHeight = $('setscroll').scrollHeight + 'px';
+  clearTimeout(renderSettings.t);
+  renderSettings.t = setTimeout(() => { box.style.minHeight = ''; }, 800);
   box.replaceChildren();
   if (!r.ok) { box.append(h('div', 'setnote', r.error)); return; }
   useSettings(r);
@@ -2344,7 +2409,7 @@ async function renderSettings() {
   const after = async fn => { const x = await fn(); if (x && !x.ok) libToast(x.error, 'err'); L.dirty = true; L.thumbs.clear(); renderSettings(); };
 
   // clip folders
-  const fs = section('library', 'Clip folders', 'Where the library looks. NVIDIA and Discord folders are found automatically; removing one only hides it, nothing is deleted. You can also drop a folder onto the window to add it.');
+  const fs = section('library', 'Clip folders', 'Where the library looks. NVIDIA, Discord and Encore folders are found automatically; removing one only hides it, nothing is deleted. You can also drop a folder onto the window to add it.');
   const list = h('div', 'setcard');
   for (const f of r.folders) {
     const row = h('div', 'setrow');
@@ -2405,7 +2470,7 @@ async function renderSettings() {
 
   // hover previews
   section('library', 'Hover previews', 'What a clip does when the mouse is on it.').append(choices([
-    [true, 'Play the clip', 'Plays without sound, from the start of the trim.'],
+    [true, 'Play the clip', 'From the start of the trim. The speaker on a card turns the sound on.'],
     [false, 'Just show the picture', 'You can still press the bar on a clip to look through it.'],
   ], r.hoverPlay, async id => { await T.settingsSet({ hoverPlay: id }); useSettings({ ...r, hoverPlay: id }); renderSettings(); }));
 
@@ -2594,6 +2659,7 @@ async function renderSettings() {
 
   groups.app.append(h('p', 'setnote ver', `${T.appName} ${r.version}`));
   markSetNav();
+  if (at) requestAnimationFrame(() => [...box.querySelectorAll('button')].find(x => nameOf(x) === at)?.focus({ preventScroll: true }));
 }
 
 // ---------- start ----------

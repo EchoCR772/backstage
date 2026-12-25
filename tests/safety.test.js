@@ -61,7 +61,7 @@ const orphan = put(lib, 'Peak/.Gone.replacing.mp4');
     };
     const own = await menu('Ark'), mixed = await menu('Destiny 2');
     check(own.includes('Delete folder'), 'a game with a folder of its own: Delete folder', own);
-    check(!mixed.some(t => /Delete folder/.test(t)) && mixed.some(t => /^Delete all \d+ clip/.test(t)), "a folder shared with other games isn't offered for deleting", mixed);
+    check(!mixed.some(t => /Delete folder/.test(t)) && mixed.some(t => /^Delete (all \d+ clips|1 clip)$/.test(t)), "a folder shared with other games isn't offered for deleting", mixed);
     const st = await T('libFolderStats', [inner, path.join(lib, 'More')]), tr = await T('libTrashFolders', [inner, path.join(lib, 'More')], 'x', true);
     check(st.folders === 0 && !tr.ok && fs.existsSync(innerClip), "a clip folder (or one holding it) can't be deleted as a game's folder", { st, tr });
 

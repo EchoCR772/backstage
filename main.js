@@ -2103,9 +2103,19 @@ async function setFolders(list) {
 
 // ---------- IPC ----------
 
+// Windows' and ffmpeg's own wording for the everyday file problems, in plain words (the log keeps the original)
+const PLAIN = [[/(?:ENOSPC\b|(?:(?:Export|Replacing|Making the clip) failed: )?.*No space left on device).*/s, 'The drive is full.'],
+  [/\b(?:EBUSY|EPERM|EACCES)\b.*/s, 'The file or its folder is in use by another program, or protected.'],
+  [/\bENOENT\b.*/s, "The file or folder isn't there any more."]];
+function plainError(m) {
+  const hit = PLAIN.find(([re]) => re.test(m));
+  if (!hit) return m;
+  log('error:', m);
+  return m.replace(hit[0], hit[1]);
+}
 const wrap = fn => async (...a) => {
   try { return { ok: true, ...(await fn(...a)) }; }
-  catch (e) { return { ok: false, error: e.message || String(e) }; }
+  catch (e) { return { ok: false, error: plainError(e.message || String(e)) }; }
 };
 // a clip the app may read and export: in the clip folders, or opened by the user
 const allowed = p => typeof p === 'string' && (inLibrary(p) || opened.has(editKey(p)) || fxAllowed.has(editKey(p)));
