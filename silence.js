@@ -209,6 +209,8 @@ async function provenSilent(file) {
           ok = !!esds && plainLc(b, esds);
         }
         if (ok) list = samples(b, stbl);
+        // a frame outside the file: a damaged index (reading gigabytes for it can end the app)
+        if (list && list.some(x => x.off + x.size > size)) list = null;
       }
       tracks.push(ok && list && list.length ? list : null);
     }

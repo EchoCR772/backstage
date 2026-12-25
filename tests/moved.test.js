@@ -16,7 +16,14 @@ fs.rmSync(root, { recursive: true, force: true });
 for (const d of [a, b, away]) fs.mkdirSync(d, { recursive: true });
 let n = 0;
 const put = (rel, from = gop) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.copyFileSync(from, f); const t = new Date(2026, 10, 1, 12, n++, 0); fs.utimesSync(f, t, t); return f; };
-const move = (f, rel) => { const to = path.join(root, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(f, to); return to; };
+// (on Windows a file ffmpeg is still reading in the background, a picture or the sound's waveform, can't be moved for a
+// moment, as File Explorer would say: tried again for a few seconds)
+const move = (f, rel) => {
+  const to = path.join(root, rel); fs.mkdirSync(path.dirname(to), { recursive: true });
+  for (let n = 0; ; n++) {
+    try { fs.renameSync(f, to); return to; } catch (e) { if (!['EBUSY', 'EPERM'].includes(e.code) || n >= 50) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); }
+  }
+};
 const copy = (f, rel) => { const to = path.join(root, rel), st = fs.statSync(f); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(f, to); fs.utimesSync(to, st.atime, st.mtime); return to; };
 const day = i => `Peak 2026.11.${String(i).padStart(2, '0')} - 20.10.10.01.DVR.mp4`;
 

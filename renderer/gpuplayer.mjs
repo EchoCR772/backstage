@@ -147,6 +147,7 @@ class Painter {
         p.view = null; // { w, h, rect } from fx.mjs; null = the whole clip at the canvas's size
         p.levels = []; // [{ blurs: [{ box, sigma }], tex }]
         p.ubufs = [];
+        p.watch();
         return p;
       } catch (e) { /* fall through to 2D */ }
     }
@@ -154,6 +155,26 @@ class Painter {
     return p;
   }
   get kind() { return this.g ? 'webgpu' : '2d'; }
+  // The graphics process can stop while a clip is open (a driver update, a game taking the driver down with it):
+  // carry on with a new device, or the picture stays black until another clip is opened
+  watch() {
+    this.g.device.lost.then(async () => {
+      const had = this.levels;
+      this.levels = []; this.ubufs = []; this.wk = this.sm = null; // gone with the device
+      for (let i = 0; i < 20 && !this.gone; i++) {
+        await sleep(500);
+        const g = !this.gone && await getGpu();
+        if (this.gone) return;
+        if (!g) { gpu = null; continue; } // not back yet
+        this.g = g;
+        try { this.ctx.configure({ device: g.device, format: g.format, alphaMode: 'opaque' }); } catch (e) { continue; }
+        this.watch();
+        if (!this.levels.length) this.setLevels(had);
+        if (this.onBack) this.onBack();
+        return;
+      }
+    });
+  }
   draw(frame) {
     if (!this.g) { this.ctx2d.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height); return; }
     // kept for redrawing while paused (a zoom, crop or text changing)
@@ -275,6 +296,7 @@ class Painter {
     this.drawn = (this.drawn || 0) + 1;
   }
   close() {
+    this.gone = true;
     if (this.frame) { this.frame.close(); this.frame = null; }
     for (const l of this.levels || []) if (l.tex) l.tex.destroy();
     this.levels = [];
@@ -303,6 +325,7 @@ export class GpuPlayer {
       canvas.width = p.width;
       canvas.height = p.height;
       p.painter = await Painter.for(canvas);
+      p.painter.onBack = () => p.again();
       p.seekSink = new VideoSampleSink(track);
       p.gen = 0;
       p.queue = [];
@@ -319,16 +342,26 @@ export class GpuPlayer {
   // the compositor (WebGPU only): fx.mjs hands it the view and the tracks above the clip
   get compositor() { return this.painter.g ? this.painter : null; }
 
+  // the graphics process restarted, and the video decoders with it: the same moment again with new ones
+  again() {
+    if (this.closed) return;
+    this.seekSink = new VideoSampleSink(this.track);
+    this.seeking = false;
+    if (this.playing) this.play(this.clock, this.clock());
+    else this.show(this.at || 0);
+  }
+
   // show the frame at time t; while one is being found, newer requests replace older ones
   async show(t) {
-    this.want = t;
+    this.want = this.at = t;
     if (this.seeking) return;
     this.seeking = true;
+    const sink = this.seekSink;
     try {
       while (this.want !== null) {
         const at = this.want;
         this.want = null;
-        const s = await this.seekSink.getSample(at);
+        const s = await sink.getSample(at);
         if (s && this.want === null && !this.playing) {
           const f = s.toVideoFrame();
           this.painter.draw(f);
@@ -336,7 +369,7 @@ export class GpuPlayer {
         }
         if (s) s.close();
       }
-    } catch (e) { /* a frame that fails to decode just isn't shown */ } finally { this.seeking = false; }
+    } catch (e) { /* a frame that fails to decode just isn't shown */ } finally { if (sink === this.seekSink) this.seeking = false; }
   }
 
   // play from `from`, showing whichever frame is due according to clock()
@@ -344,6 +377,7 @@ export class GpuPlayer {
     this.stop();
     const gen = ++this.gen;
     this.playing = true;
+    this.clock = clock;
     this.painter.live = true;
     this.want = null;
     const sink = new VideoSampleSink(this.track);
@@ -372,7 +406,7 @@ export class GpuPlayer {
         this.painter.draw(f);
         f.close();
         s._shown = true;
-        this.lastShown = s.timestamp;
+        this.lastShown = this.at = s.timestamp;
       }
       if (!ended || queue.length) requestAnimationFrame(tick);
     };

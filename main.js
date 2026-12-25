@@ -18,7 +18,7 @@ const TimeMap = require('./renderer/timemap.js');
 
 const VIDEO_EXT = ['mp4', 'mkv', 'mov', 'webm', 'avi', 'flv', 'ts', 'm4v'];
 
-const state = { outputs: new Set(), child: null, kids: new Set(), cancelled: false };
+const state = { outputs: new Set(), child: null, kids: new Set(), cancelled: false, busy: 0 }; // busy: exports running
 
 // ---------- the app's log (userData/logs/app.log): what went wrong, for problem reports ----------
 const logFile = () => path.join(app.getPath('userData'), 'logs', 'app.log');
@@ -46,6 +46,9 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
 const opened = new Set();
 let win = null;
 const IS_WIN = process.platform === 'win32';
+// Windows' own tools by their full path: by name alone Windows looks in the current folder first, and "Open with"
+// can start the app in the folder of the clip (a downloaded powershell.exe there would run instead)
+const sysTool = (...p) => (IS_WIN && process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', ...p) : p[p.length - 1]);
 // Chromium skips drawing pictures it hasn't decoded yet while you scroll and fills them in a
 // moment later, which made cards flash blank. Decode them as they're drawn instead.
 app.commandLine.appendSwitch('disable-checker-imaging');
@@ -85,7 +88,7 @@ const copyDir = () => path.join(app.getPath('temp'), APP_NAME);
 // per copy. Commands go in one line at a time; each answer ends with a marker line.
 let ps = null;
 function psStart() {
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command',
+  const child = spawn(sysTool('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command',
     "$OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8; while ($true) { $l = [Console]::In.ReadLine(); if ($l -eq $null) { break }; try { Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l))) | Out-String -Width 4096 | Write-Output } catch { Write-Output '' }; Write-Output '<<END>>' }"],
   { windowsHide: true });
   const p = { child, buf: '', queue: [] };
@@ -118,11 +121,21 @@ function powershell(cmd) {
 // started a few seconds after launch so the first copy is quick too
 app.whenReady().then(() => setTimeout(() => { if (IS_WIN && !ps) ps = psStart(); }, 4000));
 let quitting = false;
+// what's waiting to be saved, saved now
+function saveAll() {
+  if (settingsWait) writeSettings(settingsWait.s);
+  for (const f of [...(editsTimer ? [saveEditsNow] : []), ...stores.map(s => s.flush), ...(indexTimer ? [saveIndex] : [])]) { try { f(); } catch (e) { /* ignore */ } }
+}
 app.on('will-quit', () => {
   quitting = true;
   // renames waiting for the editor to let go of a clip, then the saved edits (written a moment later otherwise)
   for (const j of [...pendingNames.values()]) { qtFiles.delete(editKey(j.p)); closeFd(j.p); renamePending(j.p); }
-  for (const f of [...(editsTimer ? [saveEditsNow] : []), ...stores.map(s => s.flush)]) { try { f(); } catch (e) { /* ignore */ } }
+  saveAll();
+  // What ffmpeg was doing in the background (thumbnails, trims made ahead) stops with the app. Left running it kept
+  // the processor busy, and an update installed on quitting couldn't replace ffmpeg.exe.
+  for (const c of [...helpers, ...[...prepared.values()].flatMap(e => [...e.job.kids])]) { try { c.kill(); } catch (e) { /* ignore */ } }
+  // an export goes on until it's done; the update then waits for the next time
+  if (state.busy && updater) updater.autoInstallOnAppQuit = false;
   if (ps) { try { ps.child.stdin.end(); ps.child.kill(); } catch (e) { /* ignore */ } }
 });
 // (PowerShell takes curly quotes for plain ones, so those are doubled too)
@@ -170,11 +183,19 @@ function cleanCopies() {
 
 // ---------- ffmpeg helpers ----------
 
+const FF_WAIT = 30000; // a look at a file or one thumbnail takes well under a second: after this long it's stuck
+// ffmpeg's background work (thumbnails, waveforms, silence checks): stopped when the app quits
+const helpers = new Set();
+function helper(c) { helpers.add(c); c.on('close', () => helpers.delete(c)); c.on('error', () => helpers.delete(c)); return c; }
 // Reads ffmpeg's own description of a file (no ffprobe needed).
 function ffInfo(file) {
   return new Promise((resolve, reject) => {
-    execFile(FFMPEG, ['-hide_banner', '-i', file], { windowsHide: true, maxBuffer: 1 << 22 }, (err, _out, stderr) => {
+    const c = execFile(FFMPEG, ['-hide_banner', '-i', file], { windowsHide: true, maxBuffer: 1 << 22, timeout: FF_WAIT }, (err, _out, stderr) => {
       if (err && err.code === 'ENOENT') return reject(new Error('ffmpeg was not found.'));
+      // it couldn't start, or never answered: that says nothing about the file
+      if (err && err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && (err.killed || typeof err.code === 'string')) {
+        return reject(new Error(err.killed ? "The file couldn't be read (no answer from its drive)." : `ffmpeg couldn't start (${err.code}). An antivirus may be blocking it.`));
+      }
       const s = String(stderr || '');
       const dm = s.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
       const duration = dm ? (+dm[1]) * 3600 + (+dm[2]) * 60 + parseFloat(dm[3]) : 0;
@@ -201,6 +222,7 @@ function ffInfo(file) {
       }
       resolve({ duration, video, audio, comment, turned });
     });
+    helper(c);
   });
 }
 
@@ -283,8 +305,8 @@ function waveform(file, dur, buckets, tracks) {
     const pick = t.length > 1
       ? ['-filter_complex', t.map((i, n) => `[0:a:${i}]${IN_PLACE}[p${n}];`).join('') + t.map((_i, n) => `[p${n}]`).join('') + `amix=inputs=${t.length}:duration=longest:normalize=0[w]`, '-map', '[w]']
       : ['-map', `0:a:${t[0] || 0}`, '-af', IN_PLACE];
-    const c = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', file, ...pick, '-vn',
-      '-ac', '1', '-ar', String(rate), '-f', 's16le', '-'], { windowsHide: true });
+    const c = helper(spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', file, ...pick, '-vn',
+      '-ac', '1', '-ar', String(rate), '-f', 's16le', '-'], { windowsHide: true }));
     c.stdout.on('data', d => {
       if (leftover) { d = Buffer.concat([leftover, d]); leftover = null; }
       if (d.length & 1) { leftover = d.subarray(d.length - 1); d = d.subarray(0, d.length - 1); }
@@ -364,7 +386,7 @@ function setEdit(p, e) {
 }
 function saveEditsSoon() {
   clearTimeout(editsTimer);
-  editsTimer = setTimeout(() => { try { saveEditsNow(); } catch (err) { /* ignore */ } }, 300);
+  editsTimer = setTimeout(saveEdits, 300);
 }
 // A saved edit goes by the file's path, and remembers which clip it was made for: what the clip's name is kept by
 // (nameKey) and its size in bytes. So it can follow a file that was moved in File Explorer (followMoved).
@@ -376,11 +398,26 @@ function clipOf(p) {
   const f = loadIndex()[thumbKey(p, st)];
   return st.size && f && f.metaChecked && f.tagsV === 3 ? clipId(nameKey(st, f.meta, f.tags), st) : null; // (null: the next scan fills it in)
 }
+function saveEdits() { try { saveEditsNow(); } catch (e) { editsTimer = saveFailed('edits.json', e, saveEdits); } }
 function saveEditsNow() { clearTimeout(editsTimer); editsTimer = null; writeWhole(editsFile(), JSON.stringify(allEdits())); }
+// Something that couldn't be saved (a full drive, mostly) stays in memory and is tried again every few seconds
+// and when quitting; the window says so, not more than every 10 minutes.
+let saveTold = 0;
+function saveFailed(what, e, again) {
+  if (Date.now() - saveTold > 10 * 60 * 1000) {
+    saveTold = Date.now();
+    log(`${what} not saved:`, e.message);
+    if (win && !win.isDestroyed()) win.webContents.send('save-failed', niceError(e));
+  }
+  return setTimeout(again, 5000);
+}
+const niceError = e => (/ENOSPC|No space left on device/i.test(`${e && e.code} ${e && e.message}`) ? 'The drive is full. Free up some space and try again.' : (e && e.message) || String(e));
 // Written beside the old file and then put in its place: a crash or a full disk halfway never leaves half a file
 function writeWhole(f, text, quick) {
   const tmp = f + '.new', fd = fs.openSync(tmp, 'w');
-  try { fs.writeFileSync(fd, text); if (!quick) fs.fsyncSync(fd); } finally { fs.closeSync(fd); } // on the disk before it counts
+  let ok = false;
+  try { fs.writeFileSync(fd, text); if (!quick) fs.fsyncSync(fd); ok = true; } // on the disk before it counts
+  finally { fs.closeSync(fd); if (!ok) fs.rmSync(tmp, { force: true }); }
   try { fs.renameSync(tmp, f); } catch (e) { fs.writeFileSync(f, text); fs.rmSync(tmp, { force: true }); }
   if (dataSeen.has(f)) dataSeen.set(f, text);
 }
@@ -537,7 +574,8 @@ const jsonStore = (file, quick) => {
   const f = () => path.join(app.getPath('userData'), file);
   const all = () => { if (!data) data = readData(f()) || {}; return data; };
   const write = () => { clearTimeout(timer); timer = null; writeWhole(f(), JSON.stringify(data), quick); };
-  const save = () => { clearTimeout(timer); timer = setTimeout(() => { try { write(); } catch (e) { /* ignore */ } }, 200); };
+  const attempt = () => { try { write(); } catch (e) { timer = saveFailed(file, e, attempt); } };
+  const save = () => { clearTimeout(timer); timer = setTimeout(attempt, 200); };
   // what's waiting to be saved, saved now (throws when it can't be)
   const store = { all, save, flush: () => { if (timer) write(); } };
   stores.push(store);
@@ -1070,7 +1108,7 @@ async function namedOriginal(src, title) {
   const dir = path.join(root ? root.path : path.dirname(src), '.clip-links', String(Date.now()));
   try {
     fs.mkdirSync(dir, { recursive: true });
-    if (IS_WIN) execFile('attrib', ['+h', path.dirname(dir)], { windowsHide: true }, () => {});
+    if (IS_WIN) execFile(sysTool('attrib.exe'), ['+h', path.dirname(dir)], { windowsHide: true }, () => {});
     const out = path.join(dir, outName(src, title) + ext);
     fs.linkSync(src, out);
     return out;
@@ -1324,7 +1362,7 @@ function followFile(p, to, again) {
   const ek = editKey(p), tk = editKey(to);
   if (ek !== tk) { // (else only capitals changed: paths are kept without them)
     const all = allEdits(), sil = silence.all();
-    if (all[ek]) { all[tk] = all[ek]; delete all[ek]; saveEditsNow(); } else if (all[tk] && !again) { delete all[tk]; saveEditsNow(); }
+    if (all[ek]) { all[tk] = all[ek]; delete all[ek]; saveEdits(); } else if (all[tk] && !again) { delete all[tk]; saveEdits(); }
     if (sil[ek]) { sil[tk] = sil[ek]; delete sil[ek]; silence.save(); } else if (sil[tk] && !again) { delete sil[tk]; silence.save(); }
   }
   // the thumbnail too (same size and date, new path)
@@ -1527,7 +1565,7 @@ async function renameBack() {
   }
   return { done, left, stopped };
 }
-app.whenReady().then(finishRenames);
+app.whenReady().then(() => { if (gotLock) finishRenames(); });
 
 // Discord's "uuid" box at the end of the clip: its bytes and where the JSON sits in it
 async function readDiscordBox(p, size) {
@@ -1575,25 +1613,37 @@ const looksEncore = n => NV_DATE.test(n) && !NV_HUNDREDTHS.test(n) && !/\.DVR(_t
 // "Destiny_2_<uuid>.mp4", or newer "Battlefield_6_1426258143645532160.mp4"
 const DISCORD_NAME = /^(.*)_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{17,20})(?=\.\w+$|_trim)/i;
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-function readSettings() { return readData(settingsFile()) || {}; }
-function writeSettings(s) { try { writeWhole(settingsFile(), JSON.stringify(s, null, 1)); } catch (e) { log('settings not saved:', e.message); } }
+let settingsWait = null; // settings that couldn't be written yet: { s, timer }
+function readSettings() { return settingsWait ? structuredClone(settingsWait.s) : readData(settingsFile()) || {}; }
+function writeSettings(s) {
+  if (settingsWait) { clearTimeout(settingsWait.timer); settingsWait = null; }
+  try { writeWhole(settingsFile(), JSON.stringify(s, null, 1)); } catch (e) {
+    settingsWait = { s: structuredClone(s), timer: saveFailed('settings.json', e, () => { if (settingsWait) writeSettings(settingsWait.s); }) };
+  }
+}
 const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch (e) { return false; } };
 
-let nvidiaRoot; // undefined = not looked up yet
+// (a recorder that isn't there yet, or whose drive is away, is looked for again after a minute)
+const LOOK_AGAIN = 60 * 1000;
+let nvidiaRoot = null, nvidiaLook = null, nvidiaAt = 0;
 function nvidiaFolder() {
-  if (nvidiaRoot !== undefined || !IS_WIN) return Promise.resolve(nvidiaRoot || null);
-  return new Promise(resolve => {
-    execFile('reg', ['query', 'HKCU\\Software\\NVIDIA Corporation\\Global\\ShadowPlay\\NVSPCAPS', '/v', 'DefaultPathW'],
+  if (nvidiaRoot || !IS_WIN) return Promise.resolve(nvidiaRoot && isDir(nvidiaRoot) ? nvidiaRoot : null);
+  if (nvidiaLook && Date.now() - nvidiaAt < LOOK_AGAIN) return nvidiaLook;
+  nvidiaAt = Date.now();
+  return nvidiaLook = new Promise(resolve => {
+    execFile(sysTool('reg.exe'), ['query', 'HKCU\\Software\\NVIDIA Corporation\\Global\\ShadowPlay\\NVSPCAPS', '/v', 'DefaultPathW'],
       { windowsHide: true, timeout: 5000 }, (err, out) => {
         let p = null;
         const m = !err && String(out).match(/DefaultPathW\s+REG_BINARY\s+([0-9A-Fa-f]+)/);
         if (m) p = Buffer.from(m[1], 'hex').toString('utf16le').replace(/\0[\s\S]*$/, '').trim();
-        nvidiaRoot = p && isDir(p) ? p : null;
-        resolve(nvidiaRoot);
+        nvidiaRoot = p || null;
+        resolve(p && isDir(p) ? p : null);
       });
   });
 }
 
+// Windows' Videos folder, '' when it has none that works (moved to a drive that's gone): Electron throws then
+const videosDir = () => { try { return app.getPath('videos'); } catch (e) { return ''; } };
 // Encore (the recorder made to pair with this app) keeps its save folder in its own settings file
 function encoreFolder() {
   if (!IS_WIN) return null;
@@ -1605,16 +1655,17 @@ function encoreFolder() {
       if (isDir(own)) return own;
     }
   } catch (e) { /* not installed */ }
-  const d = path.join(app.getPath('videos'), 'Encore');
-  return isDir(d) ? d : null;
+  const v = videosDir(), d = v && path.join(v, 'Encore');
+  return d && isDir(d) ? d : null;
 }
 
 // Discord keeps its clip folder setting in its own database, but its clip logs say where each
 // clip was saved, so take the folder of the most recent one. Phoenix (Discord's new app, Dec 2026) has
 // its own logs (in Discord\phoenix, later versions in Discord-PhoenixData) and can save somewhere else, so both folders count: { old, phoenix }, null when not found.
-let discordRoots;
+let discordRoots, discordAt = 0;
 function discordFolders() {
-  if (discordRoots) return discordRoots;
+  if (discordRoots && ((discordRoots.old && discordRoots.phoenix) || Date.now() - discordAt < LOOK_AGAIN)) return discordRoots;
+  discordAt = Date.now();
   const local = process.env.LOCALAPPDATA || '';
   const newest = (dirs, re) => {
     const found = [];
@@ -1652,7 +1703,8 @@ async function oldExportsDir() {
   if (process.env.BACKSTAGE_EXPORTS) return process.env.BACKSTAGE_EXPORTS;
   const s = readSettings();
   if (s.exportDir) return s.exportDir;
-  const nv = await nvidiaFolder(), base = nv ? path.dirname(nv) : app.getPath('videos');
+  const nv = await nvidiaFolder(), base = nv ? path.dirname(nv) : videosDir();
+  if (!base) return null;
   for (const n of [APP_NAME, ...OLD_NAMES]) if (isDir(path.join(base, safeName(n)))) return path.join(base, safeName(n));
   return null;
 }
@@ -1678,7 +1730,7 @@ function exportFolder(src) {
 
 async function libFolders() {
   if (process.env.BACKSTAGE_LIBRARY) {
-    const l = process.env.BACKSTAGE_LIBRARY.split(path.delimiter).map(p => ({ path: p, kind: 'folder' }));
+    const l = process.env.BACKSTAGE_LIBRARY.split(path.delimiter).map(p => ({ path: p, kind: 'folder', missing: !isDir(p) }));
     const ex = process.env.BACKSTAGE_EXPORTS;
     if (hasFiles(ex)) l.push({ path: ex, kind: 'trimmed' });
     return l;
@@ -1902,14 +1954,17 @@ async function readMp4Tags(p, size) {
 const thumbDir = () => path.join(app.getPath('userData'), 'thumbs');
 let thumbIndex = null, indexTimer = null;
 function loadIndex() {
-  if (!thumbIndex) { try { thumbIndex = JSON.parse(fs.readFileSync(path.join(thumbDir(), 'index.json'), 'utf8')); } catch (e) { thumbIndex = {}; } }
+  if (!thumbIndex) { try { thumbIndex = JSON.parse(fs.readFileSync(path.join(thumbDir(), 'index.json'), 'utf8')); } catch (e) { /* none yet */ } }
+  if (!thumbIndex || typeof thumbIndex !== 'object') thumbIndex = {};
   return thumbIndex;
 }
 function saveIndexSoon() {
   clearTimeout(indexTimer);
-  indexTimer = setTimeout(() => {
-    try { fs.mkdirSync(thumbDir(), { recursive: true }); fs.writeFileSync(path.join(thumbDir(), 'index.json'), JSON.stringify(thumbIndex)); } catch (e) { /* ignore */ }
-  }, 1000);
+  indexTimer = setTimeout(saveIndex, 1000);
+}
+function saveIndex() {
+  clearTimeout(indexTimer); indexTimer = null;
+  try { fs.mkdirSync(thumbDir(), { recursive: true }); writeWhole(path.join(thumbDir(), 'index.json'), JSON.stringify(thumbIndex), true); } catch (e) { /* made again */ }
 }
 const thumbKey = (p, st) => require('crypto').createHash('sha1')
   .update(p.toLowerCase() + '|' + st.size + '|' + Math.round(st.mtimeMs)).digest('hex').slice(0, 20);
@@ -2186,24 +2241,35 @@ async function makeThumb(p) {
   const { key, e } = await fileFacts(p, path.basename(p), st);
   const file = path.join(thumbDir(), key + '.jpg');
   const url = () => pathToFileURL(file).href + '?' + key;
-  if (e.error && e.errV === 2) return { error: true };
+  if (e.error && e.errV === 2 && Date.now() - (e.errAt || 0) < 24 * 3600 * 1000) return { error: true }; // tried again the next day
+  const failed = () => { if (Date.now() - st.mtimeMs > 120000) { e.error = true; e.errV = 2; e.errAt = Date.now(); saveIndexSoon(); } };
   if ((e.thumbReady || e.thumbMade) && e.duration && fs.existsSync(file)) return { duration: e.duration, url: url() };
   const info = await ffInfo(p);
-  if (!info.video) { if (Date.now() - st.mtimeMs > 120000) { e.error = true; e.errV = 2; saveIndexSoon(); } return { error: true }; }
+  if (!info.video) { failed(); return { error: true }; }
   delete e.error;
   const codec = (info.video.match(/^(\w+)/) || [])[1];
   e.duration = e.duration || info.duration || 0;
   if (!(e.thumbReady && fs.existsSync(file))) {
     fs.mkdirSync(thumbDir(), { recursive: true });
     const d = e.duration, t = d > 1 ? Math.min(d * 0.3, d - 0.5) : 0;
-    const ok = await new Promise(resolve => {
-      const c = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...av1In(codec), '-ss', t.toFixed(2), '-i', p,
-        '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', file], { windowsHide: true });
-      c.on('error', () => resolve(false));
-      c.on('close', code => resolve(code === 0 && fs.existsSync(file)));
+    // true, false when ffmpeg failed, null when it couldn't start
+    const run = out => new Promise(resolve => {
+      const c = helper(spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...av1In(codec), '-ss', t.toFixed(2), '-i', p,
+        '-frames:v', '1', '-vf', 'scale=480:-2', ...out], { windowsHide: true }));
+      const stuck = setTimeout(() => { try { c.kill(); } catch (err) { /* ignore */ } }, FF_WAIT);
+      c.on('error', () => { clearTimeout(stuck); resolve(null); });
+      c.on('close', code => { clearTimeout(stuck); resolve(code === 0); });
     });
-    // a file that's still being written fails now but will work later, so don't remember that
-    if (!ok) { if (Date.now() - st.mtimeMs > 120000) { e.error = true; e.errV = 2; saveIndexSoon(); } return { error: true, duration: e.duration }; }
+    const made = await run(['-q:v', '5', file]);
+    let size = 0;
+    try { size = fs.statSync(file).size; } catch (err) { /* not made */ }
+    if (!made || !size) {
+      fs.rmSync(file, { force: true });
+      // A file that's still being written fails now but will work later, so that isn't remembered. Neither is a
+      // picture the clip did have but that couldn't be saved (a full drive).
+      if (made || (made === false && await run(['-f', 'null', '-']) === false)) failed();
+      return { error: true, duration: e.duration };
+    }
     e.thumbMade = true;
   }
   saveIndexSoon();
@@ -2220,46 +2286,61 @@ const flatName = x => String(x).toLowerCase().replace(/[^a-z0-9]+/g, '');
 // a program's file name as Discord's list and Encore write it ("VALORANT-Win64-Shipping.exe", "_retail_/wow.exe")
 const exeKey = x => String(x).toLowerCase().replace(/\\/g, '/').split('/').pop().replace(/^>/, '').trim();
 const groupApps = new Map(); // a game's name -> the Discord game its clips were matched to by program
+let gamesAt = 0, gamesTimer = null;
+function buildIndex(list) {
+  const idx = new Map(), exes = new Map();
+  // before 1.51.0 the file was a plain list without programs: [id, icon, ...names]
+  const rows = Array.isArray(list) ? list.map(([id, icon, ...names]) => [id, icon, '', ...names]) : (list && list.games) || [];
+  for (const [id, icon, ex, ...names] of rows) {
+    for (const n of names) { const k = flatName(n); if (k && !idx.has(k)) idx.set(k, { id, icon }); }
+    for (const x of String(ex || '').split('|')) if (x) exes.set(x, { id, icon });
+  }
+  idx.exes = exes;
+  return idx;
+}
+// Discord's list, downloaded and saved; null when it can't be reached
+async function fetchGames(file) {
+  const t0 = gamesAt = Date.now();
+  try {
+    const res = await net.fetch('https://discord.com/api/v9/applications/detectable', { signal: AbortSignal.timeout(120000) });
+    if (!res.ok) return null;
+    const all = await res.json();
+    // keep only what's needed: about 1 MB instead of 13. Each game: id, icon, its Windows
+    // programs (launchers left out) joined with |, then its names
+    // (only names a single game in the whole list uses: "wow.exe" is World of Warcraft and its Classic)
+    const exes = a => [...new Set((a && a.executables || []).filter(x => x && x.os === 'win32' && !x.is_launcher && x.name).map(x => exeKey(x.name)).filter(Boolean))];
+    const uses = new Map();
+    for (const a of all) for (const x of exes(a)) uses.set(x, (uses.get(x) || 0) + 1);
+    const list = { v: 2, games: all.filter(a => a && a.icon_hash && a.name).map(a => [a.id, a.icon_hash, exes(a).filter(x => uses.get(x) === 1).join('|'), a.name, ...(a.aliases || [])]) };
+    if (!list.games.length) return null;
+    try { writeWhole(file, JSON.stringify(list), true); } catch (e) { /* downloaded again next time */ }
+    // the library stops waiting for it after 4 seconds: then it's grouped again now
+    if (Date.now() - t0 > 3500) setTimeout(libChanged, 100);
+    return list;
+  } catch (e) { return null; } // offline
+}
 async function loadGameIndex() {
   if (gameIndex) return gameIndex;
   if (gameIndexLoading) return gameIndexLoading;
+  if (Date.now() - gamesAt < 60000) return buildIndex([]); // couldn't be reached just now
   gameIndexLoading = (async () => {
     const file = path.join(app.getPath('userData'), 'games.json');
-    let list = null;
+    let list = null, fresh = false;
     try {
-      const st = fs.statSync(file);
-      if (Date.now() - st.mtimeMs < 7 * 24 * 3600 * 1000) list = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (Array.isArray(list)) list = null; // the old format has no programs: download again (kept if offline)
+      list = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!list || !(Array.isArray(list) || Array.isArray(list.games))) list = null;
+      // (the old format has no programs: downloaded again, kept if offline)
+      fresh = !!list && !Array.isArray(list) && Date.now() - fs.statSync(file).mtimeMs < 7 * 24 * 3600 * 1000;
     } catch (e) { /* not downloaded yet */ }
-    if (!list) {
-      try {
-        const res = await net.fetch('https://discord.com/api/v9/applications/detectable');
-        if (res.ok) {
-          const all = await res.json();
-          // keep only what's needed: about 1 MB instead of 13. Each game: id, icon, its Windows
-          // programs (launchers left out) joined with |, then its names
-          // (only names a single game in the whole list uses: "wow.exe" is World of Warcraft and its Classic)
-          const exes = a => [...new Set((a && a.executables || []).filter(x => x && x.os === 'win32' && !x.is_launcher && x.name).map(x => exeKey(x.name)).filter(Boolean))];
-          const uses = new Map();
-          for (const a of all) for (const x of exes(a)) uses.set(x, (uses.get(x) || 0) + 1);
-          list = all.filter(a => a && a.icon_hash && a.name).map(a => [a.id, a.icon_hash, exes(a).filter(x => uses.get(x) === 1).join('|'), a.name, ...(a.aliases || [])]);
-          list = { v: 2, games: list };
-          fs.writeFileSync(file, JSON.stringify(list));
-        }
-      } catch (e) { /* offline */ }
-      if (!list) { try { list = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { list = []; } }
-    }
-    const idx = new Map(), exes = new Map();
-    // before 1.51.0 the file was a plain list without programs: [id, icon, ...names]
-    const rows = Array.isArray(list) ? list.map(([id, icon, ...names]) => [id, icon, '', ...names]) : (list && list.games) || [];
-    for (const [id, icon, ex, ...names] of rows) {
-      for (const n of names) { const k = flatName(n); if (k && !idx.has(k)) idx.set(k, { id, icon }); }
-      for (const x of String(ex || '').split('|')) if (x) exes.set(x, { id, icon });
-    }
-    idx.exes = exes;
-    gameIndex = idx;
-    return idx;
-  })();
+    // last week's list will do to start with, so opening the app never waits for the new one
+    if (list && !fresh && !Array.isArray(list)) fetchGames(file).then(l => { if (l) { gameIndex = buildIndex(l); libChanged(); } });
+    else if (!fresh) list = await fetchGames(file) || list;
+    if (list) return gameIndex = buildIndex(list);
+    // no list at all: tried again every 2 minutes, for a PC that was offline when the app started
+    clearTimeout(gamesTimer);
+    gamesTimer = setTimeout(() => loadGameIndex().then(() => { if (gameIndex) libChanged(); }), 2 * 60 * 1000);
+    return buildIndex([]);
+  })().finally(() => { gameIndexLoading = null; });
   return gameIndexLoading;
 }
 // ways the same game gets written: "Modern Warfare 2 (2022)" / "Modern Warfare II", "Overwatch 2" / "Overwatch"
@@ -2292,7 +2373,7 @@ async function gameIcon(name) {
         const res = await net.fetch(`https://cdn.discordapp.com/app-icons/${hit.id}/${hit.icon}.png?size=128`);
         if (!res.ok) return null;
         fs.mkdirSync(iconDir(), { recursive: true });
-        fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+        writeWhole(file, Buffer.from(await res.arrayBuffer()), true);
         return pathToFileURL(file).href;
       } catch (e) { return null; } finally { setTimeout(() => iconJobs.delete(file), 60000); }
     })());
@@ -2303,21 +2384,83 @@ async function gameIcon(name) {
 // new clips show up without a refresh
 const watchers = new Map(); // folder -> fs.FSWatcher
 let clipRoots = []; // the clip folders (some, like a few network drives, can't be watched)
-let libTimer = null;
+let libTimer = null, growTimer = null, growSince = 0;
+const growing = new Map(); // a file being written -> its size when it last changed
+function libChanged() {
+  clearTimeout(libTimer); clearTimeout(growTimer);
+  libTimer = growTimer = null;
+  growing.clear();
+  if (win && !win.isDestroyed()) win.webContents.send('lib-changed');
+}
+const refreshSoon = () => { if (!libTimer) libTimer = setTimeout(libChanged, 2000); }; // at most one refresh every 2 s
+// Something in a clip folder changed. New, renamed and deleted files show up after 2 s. A file that keeps being
+// written (a recording) is looked at once it has been still for 2 s, and every 30 s until then: reading the whole
+// library every 2 s for as long as someone records took processor time from their game.
+function folderChanged(type, name, root) {
+  const base = name ? path.basename(String(name)) : '';
+  if (PART.test(base) || String(name || '').split(/[\\/]/).includes('.clip-links')) return; // our own unfinished files and links
+  if (type !== 'change' || !base) { refreshSoon(); return; }
+  const ext = path.extname(base).slice(1).toLowerCase();
+  if (ext && !LIB_EXT.has(ext)) return; // a recorder's log or temporary file
+  if (!growTimer) growSince = Date.now();
+  if (root) { const f = path.join(root, String(name)); growing.set(f, sizeOf(f)); }
+  clearTimeout(growTimer);
+  growTimer = setTimeout(grown, Math.max(0, Math.min(2000, growSince + 30000 - Date.now())));
+}
+const sizeOf = f => { try { return fs.statSync(f).size; } catch (e) { return -1; } };
+// Windows tells of a file's new size only now and then (often just after something else looked at it, like the
+// library's own read), so 2 s without a word doesn't mean it's done: it's done once its size has stopped changing.
+function grown() {
+  growTimer = null;
+  let still = false;
+  for (const [f, was] of growing) { const now = sizeOf(f); if (now !== was) still = true; growing.set(f, now); }
+  if (still && Date.now() - growSince < 30000) { growTimer = setTimeout(grown, Math.max(0, Math.min(2000, growSince + 30000 - Date.now()))); return; }
+  libChanged();
+}
+const watchFails = new Map(); // folder -> how often watching it broke off
 function watchFolders(list) {
   clipRoots = list;
   for (const [p, w] of watchers) if (!list.some(x => samePath(x, p))) { try { w.close(); } catch (e) { /* ignore */ } watchers.delete(p); }
+  for (const p of watchFails.keys()) if (!list.some(x => samePath(x, p))) watchFails.delete(p); // gone: watched again when it's back
   for (const p of list) {
-    if ([...watchers.keys()].some(x => samePath(x, p))) continue;
+    if ([...watchers.keys()].some(x => samePath(x, p)) || (watchFails.get(p) || 0) >= 3) continue;
     try {
-      const w = fs.watch(p, { recursive: true }, () => {
-        if (libTimer) return; // at most one refresh every 2 s, even while a recording is being written
-        libTimer = setTimeout(() => { libTimer = null; if (win && !win.isDestroyed()) win.webContents.send('lib-changed'); }, 2000);
+      const w = fs.watch(p, { recursive: true }, (type, name) => folderChanged(type, name, p));
+      // the drive was unplugged, or the connection dropped: this watcher is dead, the next refresh makes a new one
+      w.on('error', () => {
+        if (watchers.get(p) !== w) return;
+        try { w.close(); } catch (e) { /* ignore */ }
+        watchers.delete(p);
+        watchFails.set(p, (watchFails.get(p) || 0) + 1);
+        refreshSoon();
       });
-      w.on('error', () => { /* folder went away */ });
       watchers.set(p, w);
     } catch (e) { /* not watchable */ }
   }
+}
+// A clip folder that went away or came back since the last scan (a USB or network drive) is noticed within 10 s,
+// and a recorder set up meanwhile when the window is used again.
+let known = [], knownFound = '', looking = false;
+function scanned(r) {
+  known = [...new Set([...r.folders.map(f => f.path), ...(nvidiaRoot ? [nvidiaRoot] : [])])].map(p => ({ path: p, there: isDir(p) }));
+  knownFound = r.detected.join('|');
+  return r;
+}
+async function lookForDrives() {
+  if (looking) return; // (a dead network drive can take a while to answer)
+  looking = true;
+  try {
+    for (const f of known) {
+      const there = await fs.promises.stat(f.path).then(s => s.isDirectory(), () => false);
+      if (there !== f.there) { libChanged(); return; }
+    }
+  } finally { looking = false; }
+}
+let foundAt = Date.now();
+async function lookForRecorders() {
+  if (Date.now() - foundAt < LOOK_AGAIN || scanning) return;
+  foundAt = Date.now();
+  if ((await detectedFolders()).join('|') !== knownFound) libChanged();
 }
 function inLibrary(p) {
   if (typeof p !== 'string') return false;
@@ -2343,7 +2486,7 @@ function plainError(m) {
 }
 const wrap = fn => async (...a) => {
   try { return { ok: true, ...(await fn(...a)) }; }
-  catch (e) { return { ok: false, error: plainError(e.message || String(e)) }; }
+  catch (e) { return { ok: false, error: plainError(niceError(e)) }; }
 };
 // a clip the app may read and export: in the clip folders, or opened by the user
 const allowed = p => typeof p === 'string' && (inLibrary(p) || opened.has(editKey(p)) || fxAllowed.has(editKey(p)));
@@ -2428,8 +2571,8 @@ function trackSilent(file, index, low) {
   return new Promise(resolve => {
     let sound = false, bytes = 0, settled = false;
     const finish = v => { if (!settled) { settled = true; resolve(v); } };
-    const c = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-xerror', '-i', file, '-map', `0:a:${index}`, '-vn',
-      '-c:a', 'pcm_f32le', '-f', 'f32le', '-'], { windowsHide: true });
+    const c = helper(spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-xerror', '-i', file, '-map', `0:a:${index}`, '-vn',
+      '-c:a', 'pcm_f32le', '-f', 'f32le', '-'], { windowsHide: true }));
     if (low) { try { os.setPriority(c.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (e) { /* ignore */ } }
     c.stdout.on('data', b => {
       if (sound) return;
@@ -2544,8 +2687,9 @@ ipcMain.handle('qt-wave', wrap(async (_e, p, dur, buckets, tracks) => {
 }));
 ipcMain.handle('qt-edit', wrap(async (_e, p, e) => { if (!allowed(p)) throw new Error('Not a library clip.'); setEdit(p, e); return {}; }));
 ipcMain.on('qt-edit-now', (ev, p, e) => { if (allowed(p)) setEdit(p, e); ev.returnValue = true; });
-ipcMain.handle('qt-export', wrap((_e, o) => qtExport(o || {})));
-ipcMain.handle('qt-replace', wrap((_e, o) => qtReplace(o || {})));
+const whileBusy = async fn => { state.busy++; try { return await fn(); } finally { state.busy--; } };
+ipcMain.handle('qt-export', wrap((_e, o) => whileBusy(() => qtExport(o || {}))));
+ipcMain.handle('qt-replace', wrap((_e, o) => whileBusy(() => qtReplace(o || {}))));
 // make a trim ahead of time (while editing, hovering a card): o = { path, start?, end?, audio? }
 ipcMain.handle('qt-prepare', wrap(async (_e, o) => {
   const src = o && o.path;
@@ -2555,13 +2699,36 @@ ipcMain.handle('qt-prepare', wrap(async (_e, o) => {
   return {};
 }));
 // ---------- effects: pictures, sounds and the editor's drawn layers ----------
+// Named by what's in them, so one that's there is used again: only if it's whole (a full drive used to leave an
+// empty one, which every later export then failed on)
+function keepFile(f, b) {
+  try { if (fs.statSync(f).size === b.length) { fs.utimesSync(f, new Date(), new Date()); return; } } catch (e) { /* not there yet */ }
+  writeWhole(f, b, true);
+}
+// Every change to a text or drawing makes a new picture. Ones no saved edit uses any more go after 30 days.
+function cleanPictures() {
+  try {
+    if (!Object.keys(allEdits()).length) return; // nothing to go by
+    const used = new Set();
+    for (const f of [editsFile(), editsFile() + '.bak', editsFile() + '.damaged']) {
+      let text = '';
+      try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') return; }
+      for (const n of text.match(/[0-9a-f]{40}\.\w+/g) || []) used.add(n);
+    }
+    for (const n of JSON.stringify(allEdits()).match(/[0-9a-f]{40}\.\w+/g) || []) used.add(n);
+    for (const n of fs.readdirSync(fxDir())) {
+      if (!/^[0-9a-f]{40}\.\w+$/.test(n) || used.has(n)) continue;
+      try { if (Date.now() - fs.statSync(fxFile(n)).mtimeMs > 30 * 24 * 3600 * 1000) fs.rmSync(fxFile(n)); } catch (e) { /* another time */ }
+    }
+  } catch (e) { /* another time */ }
+}
 ipcMain.handle('fx-png', wrap(async (_e, dataUrl) => {
   const m = /^data:image\/png;base64,(.+)$/.exec(String(dataUrl || ''));
   if (!m) throw new Error('Not a picture.');
   const b = Buffer.from(m[1], 'base64');
   const name = require('crypto').createHash('sha1').update(b).digest('hex') + '.png';
   const f = fxFile(name);
-  if (!fs.existsSync(f)) fs.writeFileSync(f, b);
+  keepFile(f, b);
   return { name };
 }));
 const IMG_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
@@ -2572,7 +2739,7 @@ async function fxFileInfo(p) {
   if (IMG_EXT.has(ext)) {
     const b = fs.readFileSync(p);
     const file = require('crypto').createHash('sha1').update(b).digest('hex') + '.' + ext;
-    if (!fs.existsSync(fxFile(file))) fs.writeFileSync(fxFile(file), b);
+    keepFile(fxFile(file), b);
     return { kind: 'image', name: path.basename(p), file, url: pathToFileURL(fxFile(file)).href };
   }
   if (SND_EXT.has(ext)) {
@@ -2768,7 +2935,7 @@ ipcMain.handle('open-path', wrap(async (_e, p) => ({ clip: await clipFor(p) })))
 ipcMain.handle('pick', wrap(async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Open a video clip',
-    defaultPath: app.getPath('videos'),
+    defaultPath: videosDir(),
     properties: ['openFile'],
     filters: [{ name: 'Video', extensions: VIDEO_EXT }, { name: 'All files', extensions: ['*'] }],
   });
@@ -2791,7 +2958,7 @@ ipcMain.handle('lib-add-folder-path', wrap(async (_e, p) => {
 }));
 
 function scanNow() {
-  if (!scanning) scanning = scanLibrary().finally(() => { scanning = null; });
+  if (!scanning) scanning = scanLibrary().then(scanned).finally(() => { scanning = null; });
   return scanning;
 }
 ipcMain.handle('lib-scan', wrap(scanNow));
@@ -2936,7 +3103,7 @@ ipcMain.handle('lib-trash-empty', wrap(async (_e, confirmed) => {
 ipcMain.handle('lib-add-folder', wrap(async () => {
   const cur = await libFolders();
   const r = await dialog.showOpenDialog(win, {
-    title: 'Add a folder with clips', defaultPath: (cur[0] && cur[0].path) || app.getPath('videos'), properties: ['openDirectory'],
+    title: 'Add a folder with clips', defaultPath: (cur[0] && cur[0].path) || videosDir(), properties: ['openDirectory'],
   });
   if (r.canceled || !r.filePaths[0]) return { changed: false };
   const p = r.filePaths[0];
@@ -3020,7 +3187,7 @@ const SKIPS = [5, 10, 15]; // seconds the skip buttons and J / L move (Settings 
 ipcMain.handle('export-folder', wrap(async (_e, what) => {
   if (what === 'clip') { const s = readSettings(); delete s.exportTo; writeSettings(s); return { changed: true }; }
   if (what !== 'pick') throw new Error('Unknown choice.');
-  const r = await dialog.showOpenDialog(win, { title: 'Choose a folder for exports', defaultPath: exportTo() || app.getPath('videos'), properties: ['openDirectory', 'createDirectory'] });
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a folder for exports', defaultPath: exportTo() || videosDir(), properties: ['openDirectory', 'createDirectory'] });
   const p = !r.canceled && r.filePaths[0];
   if (!p) return { changed: false };
   const cur = await libFolders();
@@ -3059,13 +3226,30 @@ const upd = { state: 'idle', version: null, notes: null, size: 0, progress: 0, e
 let updater = null;
 const UPDATE_MODES = ['ask', 'auto', 'off'];
 const updateMode = () => (UPDATE_MODES.includes(readSettings().updateMode) ? readSettings().updateMode : 'ask');
-function sendUpdate() { if (win && !win.isDestroyed()) win.webContents.send('update', { ...upd, mode: updateMode() }); }
+const updState = () => { const { watch, ...u } = upd; return { ...u, mode: updateMode() }; };
+function sendUpdate() { if (win && !win.isDestroyed()) win.webContents.send('update', updState()); }
 const setUpd = patch => { Object.assign(upd, patch); sendUpdate(); };
 const notesText = n => (typeof n === 'string' ? n : Array.isArray(n) ? n.map(x => x.note || '').join('\n') : '');
+// A check or download that stops getting anywhere (no answer, no error) is given up, or it would stay
+// "Downloading" and block every later check until the app is restarted
+let updTimer = null;
+function updWatch(ms, stop) { clearTimeout(updTimer); updTimer = ms ? setTimeout(stop, ms) : null; }
+const updFailed = e => {
+  updWatch(0);
+  let error = String(e && e.message || e).split('\n')[0];
+  log('update error:', error);
+  if (/checksum mismatch/i.test(error)) error = 'The file arrived damaged.';
+  else if (/^net::|ECONN|ETIMEDOUT|ENOTFOUND/.test(error)) error = "The connection didn't work.";
+  // a download that failed can be started again right away
+  setUpd(upd.state === 'downloading' ? { state: 'available', error, failed: true } : upd.state === 'available' || upd.state === 'ready' ? { error } : { state: 'error', error });
+};
 function downloadUpdate() {
   if (!updater || upd.state !== 'available') return;
-  setUpd({ state: 'downloading', progress: 0, later: false });
-  updater.downloadUpdate().catch(e => setUpd({ state: 'error', error: String(e && e.message || e).split('\n')[0] }));
+  const { CancellationToken } = require('builder-util-runtime'), stop = new CancellationToken(); // (comes with electron-updater)
+  upd.watch = () => updWatch(3 * 60 * 1000, () => { updFailed(new Error('The download stopped.')); stop.cancel(); });
+  setUpd({ state: 'downloading', progress: 0, later: false, error: null, failed: false });
+  upd.watch();
+  updater.downloadUpdate(stop).catch(() => {}); // (reported through 'error')
 }
 function setupUpdates() {
   if (!app.isPackaged || process.env.BACKSTAGE_LIBRARY) return; // dev runs and tests don't update
@@ -3073,19 +3257,25 @@ function setupUpdates() {
   updater.autoDownload = false;          // downloads start from downloadUpdate() (right away in 'auto')
   updater.autoInstallOnAppQuit = true;   // only does something once an update is downloaded
   updater.fullChangelog = true;
-  updater.on('checking-for-update', () => setUpd({ state: 'checking', error: null }));
-  updater.on('update-not-available', () => setUpd({ state: 'none' }));
+  updater.on('checking-for-update', () => {
+    setUpd({ state: 'checking', error: null, failed: false });
+    updWatch(60 * 1000, () => { updater.checkForUpdatesPromise = null; updFailed(new Error("GitHub didn't answer.")); }); // (it hands out the stuck check otherwise)
+  });
+  updater.on('update-not-available', () => { updWatch(0); setUpd({ state: 'none' }); });
   updater.on('update-available', i => {
+    if (upd.state !== 'checking') return; // an answer that came after it was given up
+    updWatch(0);
     const size = (i.files || []).reduce((n, f) => Math.max(n, f.size || 0), 0);
     setUpd({ state: 'available', version: i.version, notes: notesText(i.releaseNotes), size, later: readSettings().updateLater === i.version });
     if (updateMode() === 'auto') downloadUpdate();
   });
-  updater.on('download-progress', p => setUpd({ progress: Math.round(p.percent || 0) }));
+  updater.on('download-progress', p => { if (upd.state !== 'downloading') return; upd.watch(); setUpd({ progress: Math.round(p.percent || 0) }); });
   updater.on('update-downloaded', i => {
+    updWatch(0);
     const s = readSettings(); s.whatsNew = { version: i.version, notes: notesText(i.releaseNotes) }; delete s.updateLater; writeSettings(s);
     setUpd({ state: 'ready', version: i.version, later: false });
   });
-  updater.on('error', e => { log('update error:', String(e && e.message || e).split('\n')[0]); setUpd({ state: 'error', error: String(e && e.message || e).split('\n')[0] }); });
+  updater.on('error', updFailed);
   const check = () => {
     if (updateMode() === 'off' || ['checking', 'downloading', 'ready'].includes(upd.state)) return;
     updater.checkForUpdates().catch(() => {});
@@ -3097,12 +3287,12 @@ function setupUpdates() {
 ipcMain.handle('open-url', (_e, url) => {
   if (typeof url === 'string' && /^https:\/\/(github\.com|ffmpeg\.org)\//.test(url)) shell.openExternal(url);
 });
-ipcMain.handle('update-get', () => ({ ...upd, mode: updateMode(), current: app.getVersion(), enabled: !!updater }));
+ipcMain.handle('update-get', () => ({ ...updState(), current: app.getVersion(), enabled: !!updater }));
 ipcMain.handle('update-check', async () => {
-  if (!updater) return { ...upd, enabled: false };
-  if (['downloading', 'ready'].includes(upd.state)) { sendUpdate(); return upd; }
+  if (!updater) return { ...updState(), enabled: false };
+  if (['downloading', 'ready'].includes(upd.state)) { sendUpdate(); return updState(); }
   try { await updater.checkForUpdates(); } catch (e) { /* reported through 'error' */ }
-  return upd;
+  return updState();
 });
 ipcMain.handle('update-download', () => downloadUpdate());
 // "Later": keep the button but make it quiet, also after a restart, until a newer version shows up
@@ -3111,7 +3301,11 @@ ipcMain.handle('update-later', () => {
   const s = readSettings(); s.updateLater = upd.version; writeSettings(s);
   setUpd({ later: true });
 });
-ipcMain.handle('update-install', () => { if (updater && upd.state === 'ready') setImmediate(() => updater.quitAndInstall(true, true)); });
+ipcMain.handle('update-install', () => {
+  if (state.busy) return { busy: true }; // the installer closes the app a second later, done or not
+  if (updater && upd.state === 'ready') setImmediate(() => updater.quitAndInstall(true, true));
+  return {};
+});
 // what's new: the notes of the version that was just installed, shown once
 ipcMain.handle('whats-new', () => {
   const s = readSettings(), w = s.whatsNew;
@@ -3176,7 +3370,7 @@ ipcMain.handle('problem-send', wrap(async (_e, o) => {
   const what = String((o && o.what) || '').trim().slice(0, 4000), doing = String((o && o.doing) || '').trim().slice(0, 2000);
   if (what.length < 5) throw new Error('Say what happened first.');
   const details = o && o.details ? await problemDetails() : null;
-  const j = await postReport({ kind: 'problem', title: what.split('\n')[0].slice(0, 80), what: anonymize(what), doing: anonymize(doing), details });
+  const j = await postReport({ kind: 'problem', title: anonymize(what).split('\n')[0].slice(0, 80), what: anonymize(what), doing: anonymize(doing), details });
   log(`problem report #${j.number} sent`);
   return { number: j.number };
 }));
@@ -3236,8 +3430,10 @@ function anonymize(text) {
   const home = os.homedir(), user = (() => { try { return os.userInfo().username; } catch (e) { return ''; } })();
   const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (home) t = t.replace(new RegExp(esc(home), 'gi'), '%USERPROFILE%');
-  if (user && user.length >= 2) t = t.replace(new RegExp(esc(user), 'gi'), '%USERNAME%');
-  return t;
+  // (web addresses of the app's files have it as "First%20Last")
+  for (const u of new Set([user, encodeURIComponent(user), encodeURI(user)])) if (u.length >= 2) t = t.replace(new RegExp(esc(u), 'gi'), '%USERNAME%');
+  // whatever else follows C:\\Users: another account, or the short form Windows' temp folder uses ("FIRSTL~1")
+  return t.replace(/(\b[a-z]:[\\/]+users[\\/]+)(?!%USER|public\b)([^\\/:*?"<>|\r\n]+(?=[\\/])|[^\\/:*?"<>|\s]+)/gi, '$1%USERNAME%');
 }
 async function buildReport(dir) {
   if (!isDir(dir)) throw new Error("That folder isn't there.");
@@ -3375,7 +3571,8 @@ function createWindow() {
   const remember = () => {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      if (!win || win.isDestroyed() || win.isMinimized()) return;
+      // (full screen isn't the window's size: closed like that, it would open covering the screen from then on)
+      if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
       const s = readSettings();
       const b = win.isMaximized() ? (s.window || {}) : win.getBounds();
       s.window = { x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() };
@@ -3387,14 +3584,18 @@ function createWindow() {
     if (e.level === 'error') log('error (window):', String(e.message).slice(0, 1500));
   });
   win.webContents.on('render-process-gone', (_e, d) => log('window crashed:', d && d.reason));
+  // Windows is shutting down or signing out: quitting doesn't get to its last steps then
+  win.on('session-end', saveAll);
+  win.on('focus', lookForRecorders);
   log(`started ${APP_NAME} ${app.getVersion()} on Windows ${os.release()}${app.isPackaged ? '' : ' (test build)'}`);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // a video the app was started with (opened from Explorer)
-  win.webContents.once('did-finish-load', () => { if (pendingOpen) { openInWindow(pendingOpen); pendingOpen = null; } });
+  win.webContents.once('did-finish-load', () => { pageReady = true; if (pendingOpen) { openInWindow(pendingOpen); pendingOpen = null; } });
 }
 const TITLE_H = 40;
-let pendingOpen = null;
+let pendingOpen = null, pageReady = false;
 async function openInWindow(f) {
+  if (!pageReady) { pendingOpen = f; return; } // still starting: opened once it's ready
   try { const clip = await clipFor(f); if (win && !win.isDestroyed()) win.webContents.send('open', clip); } catch (e) { /* ignore */ }
 }
 
@@ -3417,6 +3618,10 @@ if (engineTest) { /* the test sets up its own window */ } else if (!gotLock) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     cleanCopies();
+    // (some leave the app open for weeks)
+    setInterval(() => { cleanCopies(); cleanLinks(); }, 6 * 3600 * 1000);
+    setInterval(lookForDrives, 10000);
+    setTimeout(cleanPictures, 20000);
     const f = argvFile(process.argv);
     if (f) pendingOpen = f;
     createWindow();
@@ -3424,5 +3629,7 @@ if (engineTest) { /* the test sets up its own window */ } else if (!gotLock) {
     setupUpdates();
     watchReports();
   });
+  // the graphics or sound process went down (a driver update, a crashed game): Windows' own event log is no help later
+  app.on('child-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') log(`${d.type} process stopped: ${d.reason} (${d.exitCode})`); });
   app.on('window-all-closed', () => app.quit());
 }

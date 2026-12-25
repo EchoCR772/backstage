@@ -48,7 +48,11 @@ async function plan(file, info, start, end) {
     // how many packets the copied part has (whole GOPs, so counting in decode order is exact)
     let frames = 0;
     const times = [];
-    for await (const q of sink.packets(a, b || undefined, meta)) { frames++; times.push(q.timestamp); }
+    for await (const q of sink.packets(a, b || undefined, meta)) {
+      times.push(q.timestamp);
+      // (hours of video have over a million: without a break now and then the whole app stands still)
+      if (++frames % 2000 === 0) await new Promise(setImmediate);
+    }
     if (!frames) return null;
     // uneven frame times (Discord's clips): the encoded pieces have to keep them too
     times.sort((x, y) => x - y);

@@ -120,6 +120,7 @@ T.onUpdate(u => {
     else if (u.state === 'available') updateBox();
     else if (u.state === 'error') libToast("Couldn't check for updates: " + u.error, 'err');
   }
+  if (was === 'downloading' && u.failed && u.mode !== 'auto') libToast("Couldn't download the update: " + u.error, 'err');
 });
 T.updateGet().then(showUpdate);
 let checkingByHand = false;
@@ -132,8 +133,14 @@ async function checkUpdates() {
   libToast('Checking for updates...');
   T.updateCheck();
 }
+// The installer closes the app about a second after it starts, so everything is settled first
+async function installUpdate() {
+  if (window.qtCanLeave && !(await window.qtCanLeave())) return;
+  const r = await T.updateInstall();
+  if (r && r.busy) libToast('An export is still running. Restart to update when it\'s done.');
+}
 $('updbtn').onclick = () => {
-  if (upd.state === 'ready') T.updateInstall();
+  if (upd.state === 'ready') installUpdate();
   else if (upd.state === 'available') updateBox();
 };
 
@@ -433,7 +440,7 @@ $('appmenu').onclick = e => {
     { text: 'Help', sub: [
       { text: 'Keyboard Shortcuts', hint: 'Ctrl+/', run: shortcutsBox },
       '-',
-      upd.state === 'ready' ? { text: `Restart to Update (${upd.version})`, run: () => T.updateInstall() }
+      upd.state === 'ready' ? { text: `Restart to Update (${upd.version})`, run: installUpdate }
         : upd.state === 'available' ? { text: `Update to ${upd.version}...`, run: updateBox }
         : { text: upd.state === 'downloading' ? `Downloading Update... ${upd.progress || 0}%` : 'Check for Updates...', run: checkUpdates, disabled: upd.state === 'downloading' || upd.state === 'checking' },
       { text: 'Changelog', run: changelogBox },
@@ -559,7 +566,11 @@ async function scanLibrary() {
   if (L.again) return scanLibrary();
 }
 // also while the editor is open: its clip list is the library's list, so a newly saved clip shows up there
-T.onLibChanged(() => loadLibrary());
+T.onLibChanged(() => {
+  for (const [k, u] of gameIcons) if (!u) gameIcons.delete(k); // looked for again (the app may have started offline)
+  loadLibrary();
+});
+T.onSaveFailed(m => libToast(`Your changes aren't saved yet: ${m} Backstage keeps trying.`, 'err'));
 T.onLibProgress(n => { if (!L.data) libEmpty(`Reading your clips... ${n}`); });
 window.addEventListener('beforeunload', () => { leaveView(); saveLibPrefs(); });
 
