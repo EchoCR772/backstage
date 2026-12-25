@@ -5,7 +5,8 @@
 // buttons, Alt+arrows) moves between views and open clips like a browser.
 
 const L = {
-  data: null, scanning: false, again: false, dirty: true,
+  data: null, scanning: false, again: false, dirty: true, loading: null,
+  mine: 0,             // goes up with every change made here to a clip (star, trim, name, deleted)
   game: 'all', folders: null, kind: 'all', sort: 'new', q: '',
   gameSort: 'recent',  // the games in the sidebar and Edit's Clips picker: 'recent' (newest clip first) or 'alpha'
   gq: '',              // the sidebar's game search
@@ -533,23 +534,29 @@ T.onNav(dir => navInput(dir === 'back' ? -1 : 1));
 showNavButtons();
 
 // ---------- loading ----------
-async function loadLibrary() {
-  if (L.scanning) { L.again = true; return; }
-  L.scanning = true; L.dirty = false;
+// (asked for while it's already looking: it looks once more, and this waits for that)
+function loadLibrary() {
+  if (L.scanning) { L.again = true; return L.loading; }
+  return (L.loading = scanLibrary());
+}
+async function scanLibrary() {
+  L.scanning = true; L.dirty = false; L.again = false;
   if (!L.data) libEmpty('Looking for clips...');
-  const r = await T.libScan();
+  const mine = L.mine, r = await T.libScan();
   L.scanning = false;
-  if (r.ok) {
+  // a clip was starred, trimmed, renamed or deleted here meanwhile: this doesn't have that yet
+  if (r.ok && L.data && mine !== L.mine) L.again = true;
+  else if (r.ok) {
     // folder activity often changes nothing we show; then leave the cards alone instead of rebuilding them
-    const sig = JSON.stringify([r.folders, r.clips.map(c => [c.path, c.size, c.date, c.duration, c.game, c.gameName, c.title])]);
+    const sig = JSON.stringify([r.folders, r.clips.map(c => [c.path, c.size, c.date, c.duration, c.game, c.gameName, c.title, c.fav, c.edit && c.edit.at])]);
     if (!(L.data && sig === L.sig)) {
       const first = !L.data;
       L.sig = sig; L.data = r;
       renderLibrary(!first);
       if (first) setTimeout(namesQuestion, 1500);
     }
-  } else libEmpty(r.error);
-  if (L.again) { L.again = false; loadLibrary(); }
+  } else { libEmpty(r.error); L.sig = null; } // (whatever comes next is shown again)
+  if (L.again) return scanLibrary();
 }
 // also while the editor is open: its clip list is the library's list, so a newly saved clip shows up there
 T.onLibChanged(() => loadLibrary());
@@ -557,6 +564,7 @@ T.onLibProgress(n => { if (!L.data) libEmpty(`Reading your clips... ${n}`); });
 window.addEventListener('beforeunload', () => { leaveView(); saveLibPrefs(); });
 
 function libEmpty(text, withButton) {
+  stopPreview();
   const box = $('libgrid');
   V.rows = []; V.list = []; box.style.height = ''; box.classList.remove('virtual');
   box.replaceChildren();
@@ -1173,20 +1181,21 @@ function renderGrid(resetScroll, update) {
   }
   $('sorttext').textContent = (SORTS.find(x => x[0] === L.sort) || SORTS[0])[1];
 
+  const from = update && L.list[L.anchor]; // (Shift+click still goes from the clip clicked last)
   L.list = filtered(base);
   const here = new Set(L.list.map(c => c.path));
   for (const p of [...L.sel]) if (!here.has(p)) L.sel.delete(p);
-  L.anchor = -1;
+  L.anchor = from ? L.list.findIndex(c => c.path === from.path) : -1;
   queueMicrotask(showSel);
   const total = L.list.reduce((s, c) => s + c.size, 0);
   $('libcount').textContent = `${L.list.length} clip${L.list.length === 1 ? '' : 's'}  ·  ${fmtSize(total)}`;
-  stopPreview();
+  if (!update) stopPreview(); // (a refresh leaves the card that's playing alone, unless its clip changed)
   const box = $('libgrid');
   const keep = resetScroll ? 0 : $('libscroll').scrollTop;
   // a new view (another game, a filter) makes its cards again, so the first screen waves in; a
   // refresh keeps the cards whose clip hasn't changed, so nothing blinks
   if (!update) { V.els.clear(); box.replaceChildren(); }
-  else for (const [p, el] of V.els) { const c = L.list.find(x => x.path === p); if (!c || thumbStamp(el._clip) !== thumbStamp(c)) { el.remove(); V.els.delete(p); } else refreshCard(el, c); }
+  else for (const [p, el] of V.els) { const c = L.list.find(x => x.path === p); if (!c || thumbStamp(el._clip) !== thumbStamp(c)) { if (preview.el === el) stopPreview(); el.remove(); V.els.delete(p); } else refreshCard(el, c); }
   if (!d.folders.some(x => !x.missing)) return libEmpty("Couldn't find a clips folder. Add the folder your clips are saved in.", true);
   if (!d.clips.length) return libEmpty('No clips in your folders yet.', true);
   if (!L.list.length) return libEmpty(L.q ? `No clips match "${L.q}".` : 'No clips here.');
@@ -1315,7 +1324,8 @@ function backgroundThumbs() {
     if (run !== bgThumbs) return;
     while (i < V.list.length && knownThumb(V.list[i])) i++;
     const c = V.list[i++];
-    if (!c) return;
+    // every length is known now: Longest puts the clips whose length wasn't in their place
+    if (!c) { if (L.sort === 'long' && L.data && filtered(scope()).some((x, n) => x !== L.list[n])) renderGrid(false, true); return; }
     T.libThumb(c.path).then(r => {
       keepThumb(c, r);
       const el = V.els.get(c.path); if (el && el.isConnected && !el._thumbing) loadThumb(el);
@@ -1489,6 +1499,7 @@ async function setFav(list, on) {
   if (!list.length) return;
   const r = await T.clipFav(list.map(c => c.path), on);
   if (!r.ok) return libToast(r.error, 'err');
+  L.mine++;
   const done = new Set(r.paths.map(p => p.toLowerCase()));
   for (const c of (L.data && L.data.clips) || []) if (done.has(c.path.toLowerCase())) c.fav = on;
   for (const c of list) if (done.has(c.path.toLowerCase())) c.fav = on; // a clip opened from outside the library
@@ -1600,6 +1611,7 @@ function setLength(d, c) {
 }
 // the editor changed a clip (trim, name): update its cards and the library's copy of it
 function updateCardEdit(c) {
+  L.mine++;
   const lib = L.data && L.data.clips.find(x => samePathR(x.path, c.path));
   if (lib && lib !== c) { lib.edit = c.edit; lib.title = c.title; if (c.duration) lib.duration = c.duration; }
   for (const el of cardsFor(c.path)) refreshCard(el, lib || c);
@@ -2074,13 +2086,14 @@ async function setClipTitle(c, t) {
 }
 // a clip's file was renamed (Settings > File names): everything that knows it by its path follows
 function clipMoved({ from, to, name, url }) {
+  L.mine++;
   for (const x of H.list) if (x.clip && samePathR(x.clip, from)) x.clip = to; // Forward still finds it
   const move = c => { if (c && samePathR(c.path, from)) { c.path = to; c.name = name; c.url = url; } };
   if (L.data) L.data.clips.forEach(move);
   if (window.qtClipMoved) window.qtClipMoved(from, to, move);
   if (L.thumbs.has(from)) { L.thumbs.set(to, L.thumbs.get(from)); L.thumbs.delete(from); }
   for (const set of [L.sel, L.opened]) if (set.has(from)) { set.delete(from); set.add(to); }
-  if (V.els.has(from)) { V.els.get(from).remove(); V.els.delete(from); }
+  if (V.els.has(from)) { if (preview.el === V.els.get(from)) stopPreview(); V.els.get(from).remove(); V.els.delete(from); }
   if (L.data) renderGrid(false, true);
 }
 T.onClipMoved(clipMoved);
@@ -2090,6 +2103,7 @@ window.clipMovedHere = clipMoved;
 function afterTrash(r, what) {
   if (!r.ok) { libToast(r.error, 'err'); return false; }
   if (r.cancelled) return false;
+  L.mine++;
   const gone = new Set((r.trashed || []).map(p => p.toLowerCase()));
   const under = p => [...gone].some(g => p.toLowerCase() === g || p.toLowerCase().startsWith(g + '\\') || p.toLowerCase().startsWith(g + '/'));
   L.data.clips = L.data.clips.filter(c => !under(c.path));

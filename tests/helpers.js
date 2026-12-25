@@ -94,8 +94,9 @@ function placeWindow(ud) {
   return desktop;
 }
 
+// args: more for Electron itself (['-r', script])
 // ownExports false: exports go next to their clip, as in the real app (copy the library to tests/out first)
-async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = false, ownExports = true } = {}) {
+async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = false, ownExports = true, args = [] } = {}) {
   const ud = path.join(OUT, 'profile-' + name);
   const ex = path.join(OUT, 'exports-' + name);
   if (!keepProfile) fs.rmSync(ud, { recursive: true, force: true });
@@ -109,7 +110,7 @@ async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = 
   const app = await _electron.launch({
     executablePath: require(path.join(ROOT, 'node_modules', 'electron')),
     // a window that's fully covered would stop drawing
-    args: [ROOT, '--user-data-dir=' + ud, ...(quiet ? ['--disable-features=CalculateNativeWinOcclusion'] : []), ...gpuFlags],
+    args: [...args, ROOT, '--user-data-dir=' + ud, ...(quiet ? ['--disable-features=CalculateNativeWinOcclusion'] : []), ...gpuFlags],
     env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', BACKSTAGE_QUIET: quiet, BACKSTAGE_LIBRARY: library.join(path.delimiter), ...(ownExports ? { BACKSTAGE_EXPORTS: ex } : {}),
       // the Linux ffmpeg-static build crashes on MPEG-TS (smart cut); the system one is fine
       ...(process.platform === 'linux' && fs.existsSync('/usr/bin/ffmpeg') ? { BACKSTAGE_FFMPEG: '/usr/bin/ffmpeg' } : {}) },

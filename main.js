@@ -117,7 +117,9 @@ function powershell(cmd) {
 }
 // started a few seconds after launch so the first copy is quick too
 app.whenReady().then(() => setTimeout(() => { if (IS_WIN && !ps) ps = psStart(); }, 4000));
+let quitting = false;
 app.on('will-quit', () => {
+  quitting = true;
   // renames waiting for the editor to let go of a clip, then the saved edits (written a moment later otherwise)
   for (const j of [...pendingNames.values()]) { qtFiles.delete(editKey(j.p)); closeFd(j.p); renamePending(j.p); }
   for (const f of [...(editsTimer ? [saveEditsNow] : []), ...stores.map(s => s.flush)]) { try { f(); } catch (e) { /* ignore */ } }
@@ -333,9 +335,26 @@ function allEdits() {
 const editFor = p => allEdits()[editKey(p)] || null;
 function setEdit(p, e) {
   const all = allEdits();
-  if (e) all[editKey(p)] = { ...e, at: Date.now() }; else delete all[editKey(p)];
+  if (e) {
+    const { clip, twins, ...x } = e, had = all[editKey(p)] || {}; // (which clip it is, is worked out here)
+    const of = clipOf(p);
+    all[editKey(p)] = { ...x, at: Date.now(), ...(of ? { clip: of } : {}), ...(had.twins ? { twins: had.twins } : {}) };
+  } else delete all[editKey(p)];
+  saveEditsSoon();
+}
+function saveEditsSoon() {
   clearTimeout(editsTimer);
   editsTimer = setTimeout(() => { try { saveEditsNow(); } catch (err) { /* ignore */ } }, 300);
+}
+// A saved edit goes by the file's path, and remembers which clip it was made for: what the clip's name is kept by
+// (nameKey) and its size in bytes. So it can follow a file that was moved in File Explorer (followMoved).
+const clipId = (key, st) => `${key}|${st.size}`;
+const openClips = new Map(); // clips opened in the editor -> their clipId (one can be moved while it's open)
+function clipOf(p) {
+  let st;
+  try { st = fs.statSync(p); } catch (e) { return openClips.get(editKey(p)) || (allEdits()[editKey(p)] || {}).clip || null; }
+  const f = loadIndex()[thumbKey(p, st)];
+  return st.size && f && f.metaChecked && f.tagsV === 3 ? clipId(nameKey(st, f.meta, f.tags), st) : null; // (null: the next scan fills it in)
 }
 function saveEditsNow() { clearTimeout(editsTimer); editsTimer = null; writeWhole(editsFile(), JSON.stringify(allEdits())); }
 // Written beside the old file and then put in its place: a crash or a full disk halfway never leaves half a file
@@ -990,7 +1009,8 @@ async function namedOriginal(src, title) {
     return out;
   }
 }
-const inside = (dir, p) => { const rel = path.relative(dir, p); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
+// (".." is the folder above; "...and then.mp4" is a file in it like any other)
+const inside = (dir, p) => { const rel = path.relative(dir, p); return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel); };
 // links older than a day go (they cost no space, but keep the folder tidy)
 async function cleanLinks() {
   for (const f of await libFolders()) {
@@ -1151,11 +1171,13 @@ async function qtReplace(o) {
   // its name moves with it (the size changed), the trim is reset, the audio settings stay
   const nst = fs.statSync(src);
   const all = names.all(), newKey = nameKey(nst, facts.meta, facts.tags);
-  if (all[oldKey] && newKey !== oldKey) { all[newKey] = all[oldKey]; delete all[oldKey]; names.save(); }
+  // (a copy of the original somewhere else still goes by the old key)
+  const copied = [...lastSeen].some(([k, x]) => x.key === oldKey && k !== editKey(src));
+  if (all[oldKey] && newKey !== oldKey) { all[newKey] = all[oldKey]; if (!copied) delete all[oldKey]; names.save(); }
   const ka = kept.all();
-  if (ka[oldKey] && newKey !== oldKey) { ka[newKey] = ka[oldKey]; delete ka[oldKey]; kept.save(); }
+  if (ka[oldKey] && newKey !== oldKey) { ka[newKey] = ka[oldKey]; if (!copied) delete ka[oldKey]; kept.save(); }
   const fa = favs.all();
-  if (fa[oldKey] && newKey !== oldKey) { fa[newKey] = fa[oldKey]; delete fa[oldKey]; favs.save(); }
+  if (fa[oldKey] && newKey !== oldKey) { fa[newKey] = fa[oldKey]; if (!copied) delete fa[oldKey]; favs.save(); }
   const ed = editFor(src), newDur = (await ffInfo(src)).duration || end - start;
   // (and the speed: Replace original only shortens the file)
   const keepAudio = ed && ed.audio && Object.keys(ed.audio).length, keepSpeed = ed && cleanSpeed(ed.speed) !== 1;
@@ -1176,7 +1198,8 @@ const renameFiles = () => readSettings().renameFiles !== false && !DRY;
 const DRY = !app.isPackaged && !process.env.BACKSTAGE_LIBRARY;
 const pendingNames = new Map(); // editKey(path) -> { p, title }
 async function keepFacts(p) {
-  const st = fs.statSync(p), { e } = await fileFacts(p, path.basename(p), st);
+  const st = fs.statSync(p), { e, unread } = await fileFacts(p, path.basename(p), st);
+  if (unread) throw new Error(UNREAD);
   const lib = (await libFolders()).find(f => !f.missing && inside(f.path, p));
   const parts = lib ? path.relative(lib.path, p).split(path.sep) : [];
   const f = clipFacts(path.basename(p), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind);
@@ -1217,6 +1240,7 @@ function followFile(p, to, again) {
     if (a !== b && fs.existsSync(jpg)) fs.renameSync(jpg, path.join(thumbDir(), b + '.jpg'));
   } catch (e) { /* made again */ }
   if (opened.has(ek)) { opened.delete(ek); opened.add(tk); }
+  if (ek !== tk && lastSeen.has(ek)) { lastSeen.set(tk, lastSeen.get(ek)); lastSeen.delete(ek); }
   return to;
 }
 async function renameFile(p, title) {
@@ -1226,14 +1250,20 @@ async function renameFile(p, title) {
   return to ? moveNow(p, to) : p;
 }
 // the editor let go of a clip: a rename waiting for it happens now
-function renamePending(p) {
+// (Windows refuses while anything still reads the file, like an ffmpeg that was just stopped: tried again for a while)
+function renamePending(p, n = 0) {
   const k = editKey(p), j = pendingNames.get(k);
   if (!j || qtFiles.has(k)) return;
   pendingNames.delete(k);
   try {
     const to = targetName(j.p, j.title);
     if (to && fs.existsSync(j.p)) { moveNow(j.p, to); if (win && !win.isDestroyed()) win.webContents.send('clip-moved', { from: j.p, to, name: path.basename(to), url: pathToFileURL(to).href }); }
-  } catch (e) { log('rename failed: ' + e.message); }
+  } catch (e) {
+    if (['EPERM', 'EBUSY', 'EACCES'].includes(e.code) && n < 20 && !quitting) {
+      pendingNames.set(k, j);
+      setTimeout(() => { if (pendingNames.get(k) === j) renamePending(p, n + 1); }, 250);
+    } else log('rename failed: ' + e.message);
+  }
 }
 
 // ---------- files that don't have their clip's name yet ----------
@@ -1474,7 +1504,11 @@ function encoreFolder() {
   if (!IS_WIN) return null;
   try {
     const p = JSON.parse(fs.readFileSync(path.join(app.getPath('appData'), 'Encore', 'settings.json'), 'utf8').replace(/^\uFEFF/, '')).output_dir;
-    if (typeof p === 'string' && p.trim() && isDir(p.trim())) return p.trim();
+    // that's the folder it makes its own "Encore" folder in, unless it's called that already
+    if (typeof p === 'string' && p.trim()) {
+      const own = /^encore$/i.test(path.basename(p.trim())) ? p.trim() : path.join(p.trim(), 'Encore');
+      if (isDir(own)) return own;
+    }
   } catch (e) { /* not installed */ }
   const d = path.join(app.getPath('videos'), 'Encore');
   return isDir(d) ? d : null;
@@ -1482,7 +1516,7 @@ function encoreFolder() {
 
 // Discord keeps its clip folder setting in its own database, but its clip logs say where each
 // clip was saved, so take the folder of the most recent one. Phoenix (Discord's new app, Dec 2026) has
-// its own logs and can save somewhere else, so both folders count: { old, phoenix }, null when not found.
+// its own logs (in Discord\phoenix, later versions in Discord-PhoenixData) and can save somewhere else, so both folders count: { old, phoenix }, null when not found.
 let discordRoots;
 function discordFolders() {
   if (discordRoots) return discordRoots;
@@ -1508,7 +1542,7 @@ function discordFolders() {
     return hit ? hit.dir : null;
   };
   const old = newest(['discord', 'discordptb', 'discordcanary'].map(f => path.join(app.getPath('appData'), f, 'logs')), /(?:save clip:|metadata box to)\s+(.+?\.mp4)/g);
-  let phoenix = local ? newest(['Discord', 'DiscordPTB', 'DiscordCanary'].map(f => path.join(local, f, 'phoenix', 'logs')), /save complete:\s+(.+?\.mp4)/g) : null;
+  let phoenix = local ? newest(['Discord', 'DiscordPTB', 'DiscordCanary'].flatMap(f => [path.join(local, f, 'phoenix', 'logs'), path.join(local, f + '-PhoenixData', 'logs')]), /save complete:\s+(.+?\.mp4)/g) : null;
   if (phoenix && old && samePath(phoenix, old)) phoenix = null;
   discordRoots = { old, phoenix };
   return discordRoots;
@@ -1546,7 +1580,6 @@ function exportFolder(src) {
   }
   return dir;
 }
-const isInside = (root, p) => { const rel = path.relative(root, p); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
 
 async function libFolders() {
   if (process.env.BACKSTAGE_LIBRARY) {
@@ -1557,7 +1590,21 @@ async function libFolders() {
   }
   const nv = await nvidiaFolder(), { old: dc, phoenix } = discordFolders(), enc = encoreFolder(), ex = await oldExportsDir();
   const kindOf = p => (nv && samePath(p, nv) ? 'nvidia' : [dc, phoenix].some(d => d && samePath(p, d)) ? 'discord' : enc && samePath(p, enc) ? 'encore' : 'folder');
-  const s = readSettings();
+  let s = readSettings();
+  // Up to 1.52.0 the folder above Encore's was taken for it (all of Videos, usually): Encore's own takes its place.
+  // The other one stays, as a plain folder, when it's someone else's too or clips in it were trimmed, named or starred.
+  const above = s.encoreSeen;
+  if (enc && above && !samePath(above, enc) && samePath(above, path.dirname(enc))) {
+    const others = [];
+    if (!(Array.isArray(s.folders) && !s.folders.some(p => samePath(p, above)))) await scanFolder(above, 'folder', others, () => {}, [enc]);
+    const keep = [nv, dc, phoenix].some(d => d && samePath(d, above)) || others.some(c => c.edit || c.title || c.fav);
+    const s2 = readSettings(); // (it may have changed during that)
+    if (Array.isArray(s2.folders)) s2.folders = s2.folders.flatMap(p => (samePath(p, above) ? (keep ? [p, enc] : [enc]) : [p]));
+    else if (keep) s2.folders = [nv, dc, phoenix, enc, above].filter(Boolean);
+    s2.encoreSeen = enc;
+    writeSettings(s2);
+    s = s2;
+  }
   // a saved folder list has never seen Encore: add it once (taking it out later sticks)
   if (enc && !(s.encoreSeen && samePath(s.encoreSeen, enc))) {
     if (Array.isArray(s.folders) && !s.folders.some(p => samePath(p, enc))) s.folders = [...s.folders, enc];
@@ -1570,7 +1617,8 @@ async function libFolders() {
     s.phoenixSeen = phoenix;
     writeSettings(s);
   }
-  const list = (Array.isArray(s.folders) ? s.folders : [nv, dc, phoenix, enc].filter(Boolean)).filter(p => typeof p === 'string' && !(ex && samePath(p, ex)));
+  const list = (Array.isArray(s.folders) ? s.folders : [nv, dc, phoenix, enc].filter(Boolean)).filter(p => typeof p === 'string' && !(ex && samePath(p, ex)))
+    .filter((p, i, all) => all.findIndex(q => typeof q === 'string' && samePath(p, q)) === i); // (two recorders can share one)
   const out = list.map(p => ({ path: p, kind: kindOf(p), missing: !isDir(p) }));
   // the old exports folder stays in the library while it's there (Remove takes it out for good)
   if (hasFiles(ex) && !s.oldExportsOff) out.push({ path: ex, kind: 'trimmed' });
@@ -1640,7 +1688,7 @@ function clipKind(name, meta, tags, source) {
 }
 function classify(name, meta, tags, k, source) {
   tags = tags || {};
-  const exported = tags.backstage === 'export' || source === 'trimmed' || /_trim\d*\.\w+$/i.test(name);
+  const exported = tags.backstage === 'export' || source === 'trimmed' || (!(k && k.kind) && /_trim\d*\.\w+$/i.test(name)); // (a file Backstage renamed can be called anything)
   const was = k && k.kind ? k.kind : clipKind(name, meta, tags, source);
   const kind = exported ? 'export' : was;
   // Backstage's marker (exports, replaced originals) says what the original was, wherever the file goes
@@ -1658,9 +1706,10 @@ function clipOrigin(name, meta, kind) {
 }
 
 // Discord stores its clip info as JSON in a "uuid" box at the end of the mp4
+// (null: none; undefined: the file couldn't be read)
 async function readDiscordMeta(p, size) {
-  let fh;
-  try { fh = await fs.promises.open(p, 'r'); } catch (e) { return null; }
+  let fh, bad = false;
+  try { fh = await fs.promises.open(p, 'r'); } catch (e) { return undefined; }
   try {
     const h = Buffer.alloc(16);
     let pos = 0;
@@ -1681,16 +1730,16 @@ async function readDiscordMeta(p, size) {
       }
       pos += len;
     }
-  } catch (e) { /* unreadable */ } finally { try { await fh.close(); } catch (e) { /* ignore */ } }
-  return null;
+  } catch (e) { bad = true; } finally { try { await fh.close(); } catch (e) { /* ignore */ } }
+  return bad ? undefined : null;
 }
 
 // Tags inside an MP4 (moov > udta > meta): the plain ones ffmpeg writes (©cmt "comment" etc.) and
 // named ones (keys box, written with -movflags use_metadata_tags): Encore's encore_kind / encore_game,
 // Backstage's own backstage_* marker. Small reads only: the box headers, then udta itself.
-// Each recorder marks its files its own way; new ones get their tags read here.
+// Each recorder marks its files its own way; new ones get their tags read here. (null: the file couldn't be read)
 async function readMp4Tags(p, size) {
-  let fh;
+  let fh, bad = false;
   try { fh = await fs.promises.open(p, 'r'); } catch (e) { return null; }
   const head = Buffer.alloc(16);
   const box = async (pos, end) => {
@@ -1751,8 +1800,8 @@ async function readMp4Tags(p, size) {
       }
       pos += b.len;
     }
-  } catch (e) { /* unreadable: whatever was found */ } finally { try { await fh.close(); } catch (e) { /* ignore */ } }
-  return tags;
+  } catch (e) { bad = true; } finally { try { await fh.close(); } catch (e) { /* ignore */ } }
+  return bad ? null : tags;
 }
 
 const thumbDir = () => path.join(app.getPath('userData'), 'thumbs');
@@ -1774,11 +1823,14 @@ const thumbKey = (p, st) => require('crypto').createHash('sha1')
 async function fileFacts(full, name, st) {
   const idx = loadIndex(), key = thumbKey(full, st);
   let e = idx[key];
+  // A file that can't be read now (another program has it locked, a drive waking up) isn't remembered as one with
+  // nothing in it: it's read again next time.
+  let unread = false;
   if (!e || e.metaChecked === undefined) {
     e = e || {};
-    e.metaChecked = true;
     const mayHaveMeta = /\.mp4$/i.test(name) && !NV_DATE.test(name);
     const j = mayHaveMeta ? await readDiscordMeta(full, st.size) : null;
+    if (j === undefined) unread = true; else e.metaChecked = true;
     if (j) {
       e.meta = {
         app: typeof j.applicationName === 'string' ? j.applicationName : '',
@@ -1796,8 +1848,7 @@ async function fileFacts(full, name, st) {
         } catch (err) { /* make one later */ }
       }
     }
-    idx[key] = e;
-    saveIndexSoon();
+    if (!unread) { idx[key] = e; saveIndexSoon(); }
   }
   // the file's own tags (recorder and Backstage markers); older index entries get them once
   if (e.tagsV !== 3) { // 2: Encore 0.9.36's tags, 3: with encore_game_exe
@@ -1806,10 +1857,12 @@ async function fileFacts(full, name, st) {
     // Encore's (its file contract: one-line values up to 200 characters, unknown tags ignored) and Backstage's own
     for (const k of ['encore_kind', 'encore_game', 'encore_game_exe', 'encore_id', 'backstage', 'backstage_kind', 'backstage_origin', 'backstage_game', 'backstage_date']) if (t && t[k]) e.tags[k] = String(t[k]).slice(0, 200);
     if (t && Object.keys(t).some(k => k.startsWith('encore_'))) e.tags.encore = '1'; // any encore_ tag: Encore made it (a recovered file has only encore_id)
-    e.tagsV = 3; // only now: another read of the same clip must not find it without its tags
-    saveIndexSoon();
+    if (t || !/\.(mp4|m4v|mov)$/i.test(name)) {
+      e.tagsV = 3; // only now: another read of the same clip must not find it without its tags
+      if (!unread) saveIndexSoon();
+    } else unread = true;
   }
-  return { key, e };
+  return { key, e, unread };
 }
 
 // a clip's date, game, kind and recorder, from (in order) Discord's info, Backstage's and the recorder's
@@ -1855,19 +1908,94 @@ async function scanFolder(root, kind, out, progress, roots) {
       if (!d.isFile() || !LIB_EXT.has(path.extname(d.name).slice(1).toLowerCase())) continue;
       let st;
       try { st = await fs.promises.stat(full); } catch (e) { continue; }
-      const { e } = await fileFacts(full, d.name, st);
+      const { e, unread } = await fileFacts(full, d.name, st);
       progress();
-      const meta = e.meta || null;
+      const meta = e.meta || null, key = nameKey(st, meta, e.tags);
+      if (unread) readAgain(full); else followGrowth(full, st, key);
       const f = clipFacts(d.name, st, e, folder, kind);
       out.push({
         path: full, root, url: pathToFileURL(full).href, name: d.name, sub, date: f.date, size: st.size, mtime: Math.round(st.mtimeMs),
         source: kind, kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, gameName: f.game, rawGame: f.rawGame, exe: f.exe, fromName: f.fromName,
         duration: e.error ? null : (e.duration || null), users: meta ? meta.users : [], edit: editFor(full),
-        title: names.all()[nameKey(st, meta, e.tags)] || null, fav: !!favs.all()[nameKey(st, meta, e.tags)],
+        title: names.all()[key] || null, fav: !!favs.all()[key], id: unread || !st.size ? null : clipId(key, st), birth: st.birthtimeMs,
       });
     }
   };
   await walk(root, null, '', 0);
+}
+
+// A clip that couldn't be read just now shows without its name and game: the library looks again, a few times
+const unreadTries = new Map();
+function readAgain(p) {
+  const n = (unreadTries.get(p) || 0) + 1;
+  unreadTries.set(p, n);
+  if (n <= 6) setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send('lib-changed'); }, 1000 * 2 ** n).unref();
+}
+const UNREAD = "The clip can't be read right now. Try again in a moment.";
+// A file still being recorded goes by its size and date like any other, and both change until it's done. A name, a
+// star or a trim given to it meanwhile goes on with it (the same file, only longer).
+const lastSeen = new Map(); // editKey(path) -> { key, size, birth }
+function followGrowth(p, st, key) {
+  const k = editKey(p), was = lastSeen.get(k);
+  lastSeen.set(k, { key, size: st.size, birth: st.birthtimeMs });
+  if (!was || was.key === key || !was.key.startsWith('s:') || was.birth !== st.birthtimeMs || st.size <= was.size) return;
+  for (const s of [names, kept, favs]) {
+    const all = s.all();
+    if (!(was.key in all)) continue;
+    if (!(key in all)) all[key] = all[was.key];
+    delete all[was.key];
+    s.save();
+  }
+  const e = allEdits()[k];
+  if (e && e.clip) { e.clip = clipId(key, st); saveEditsSoon(); }
+}
+
+// ---------- saved trims follow moved clips ----------
+// Trims are saved by the file's path. When a file is moved or renamed outside Backstage its trim goes on with it, but
+// only where it's certain that it's the same clip: the same Discord info, encore_id or size and date, and the same size
+// in bytes; the old file is gone; and exactly one file could be it. Anything else leaves the trim where it was saved.
+const COPY_AGE = 3600 * 1000; // a copy that was there this long beside the original is a copy, not a move in progress
+function followMoved(clips) {
+  const all = allEdits(), now = Date.now(), at = new Map(), same = new Map();
+  let changed = false;
+  for (const c of clips) {
+    at.set(editKey(c.path), c);
+    if (c.id) { if (!same.has(c.id)) same.set(c.id, []); same.get(c.id).push(c); }
+  }
+  const put = (k, e) => { all[k] = e; changed = true; };
+  // the newest first: of two trims left behind for one clip, that's the one it had last
+  for (const [k, e] of Object.entries(all).sort((a, b) => (b[1].at || 0) - (a[1].at || 0))) {
+    if (all[k] !== e || qtFiles.has(k)) continue; // (one open in the editor follows once it's closed)
+    const here = at.get(k);
+    if (here && !here.id) continue; // can't be read right now
+    if (here && !e.clip) { put(k, { ...e, clip: here.id }); continue; } // saved before 1.53
+    if (!e.clip) continue;
+    const others = (same.get(e.clip) || []).filter(c => c !== here);
+    if (here && here.id === e.clip) {
+      const twins = {};
+      for (const c of others) { const t = editKey(c.path); twins[t] = (e.twins || {})[t] || now; }
+      if (Object.keys(twins).join() !== Object.keys(e.twins || {}).join()) put(k, Object.keys(twins).length ? { ...e, twins } : (({ twins: _t, ...x }) => x)(e));
+      continue;
+    }
+    if (!here && !others.length) continue; // (before asking a drive that may be slow or asleep)
+    if (!here && !k.includes('?') && fs.existsSync(k)) continue; // still there, just not in the library
+    if (!here && !fs.existsSync(path.parse(k).root)) continue; // on a drive that isn't connected
+    const could = others.filter(c => !all[editKey(c.path)] && !(e.clip.startsWith('s:') && e.dur && c.duration && Math.abs(e.dur - c.duration) > 0.25)
+      && !qtFiles.has(editKey(c.path)) && !(now - (e.twins || {})[editKey(c.path)] > COPY_AGE) && fs.existsSync(c.path));
+    if (could.length === 1) {
+      const { twins: _t, ...x } = e;
+      put(editKey(could[0].path), x);
+      delete all[k];
+    } else if (here) {
+      // Another file has this path now, or this one was changed by another program. Certainly another clip: its trim
+      // waits under a name no file can have, for the clip it belongs to. Else it stays, as it always did.
+      const other = key => !key.startsWith('s:'), mine = here.id.slice(0, here.id.lastIndexOf('|')), its = e.clip.slice(0, e.clip.lastIndexOf('|'));
+      const known = e.dur && here.duration, longer = known && Math.abs(e.dur - here.duration) > 0.25;
+      if (mine !== its && ((other(mine) && other(its)) || (longer && here.birth > e.at))) { put(`${k}?${now}`, e); delete all[k]; }
+      else if (known && !longer) put(k, { ...e, clip: here.id });
+    }
+  }
+  if (changed) { saveEditsSoon(); for (const c of clips) c.edit = editFor(c.path); }
 }
 
 let scanning = null;
@@ -1878,6 +2006,10 @@ async function scanLibrary() {
   const progress = () => { if (++n % 100 === 0 && win && !win.isDestroyed()) win.webContents.send('lib-progress', n); };
   const roots = folders.filter(f => !f.missing).map(f => f.path);
   for (const f of folders) if (!f.missing) await scanFolder(f.path, f.kind, clipsOut, progress, roots);
+  followMoved(clipsOut);
+  const listed = new Set(clipsOut.map(c => editKey(c.path)));
+  for (const k of lastSeen.keys()) if (!listed.has(k)) lastSeen.delete(k); // (files that are gone)
+  for (const c of clipsOut) { delete c.id; delete c.birth; }
   // Discord cuts long game names short in file names ("Warhammer_40000_Da"); older clips have
   // nothing else, so match them to the full name newer clips carry
   const flat = x => x.toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -1886,8 +2018,9 @@ async function scanLibrary() {
   const full = [...new Set(clipsOut.filter(c => !c.fromName && c.source !== 'nvidia').map(c => c.rawGame || c.gameName))];
   for (const c of clipsOut) {
     if (!c.fromName) continue;
+    // (cut at 20 characters, so a short name is whole: "Portal" isn't "Portal 2")
     const f = flat(c.gameName);
-    const hit = f.length >= 4 && full.find(n => flat(n).startsWith(f));
+    const hit = f.length >= 4 && (full.find(n => flat(n) === f) || (c.gameName.length >= 14 && full.find(n => flat(n).startsWith(f))));
     if (hit) c.gameName = isDesktopName(hit) ? 'Desktop' : hit;
     else if (looksLikeTab(c.gameName)) c.gameName = 'Desktop';
   }
@@ -1900,7 +2033,7 @@ async function scanLibrary() {
   // doesn't match ("Call of Duty" vs "Call of Duty®: Black Ops 6").
   const appOf = new Map();
   const keyOf = (name, exe) => {
-    const plain = name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() || 'other';
+    const plain = name.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim() || 'other'; // (letters of any alphabet)
     if (!idx || /^(desktop|other)$/i.test(name)) return plain;
     const byExe = exe && idx.exes.get(exeKey(exe));
     if (byExe) { groupApps.set(name, byExe); return 'app:' + byExe.id; }
@@ -2093,7 +2226,7 @@ function watchFolders(list) {
 }
 function inLibrary(p) {
   if (typeof p !== 'string') return false;
-  return clipRoots.some(root => isInside(root, p));
+  return clipRoots.some(root => inside(root, p));
 }
 async function setFolders(list) {
   const s = readSettings();
@@ -2168,6 +2301,8 @@ ipcMain.handle('qt-open', wrap(async (_e, p) => {
   let info;
   try { info = await probeVideo(p); } catch (err) { if (recent) return { saving: true }; throw err; }
   qtFiles.add(editKey(p));
+  await fileFacts(p, path.basename(p), st);
+  openClips.set(editKey(p), clipOf(p));
   const groups = audioGroups(info);
   // silent tracks come with the clip (proven in a few tens of milliseconds, or remembered), so its rows
   // are built folded from the start; tracks the proof can't settle are decoded afterwards (unsure)
@@ -2303,7 +2438,11 @@ async function runSilenceQueue() {
     }
   } finally { silenceBusy = false; }
 }
-ipcMain.handle('qt-close', (_e, p) => { qtFiles.delete(editKey(p)); closeUnusedFds(); renamePending(p); });
+ipcMain.handle('qt-close', (_e, p) => {
+  qtFiles.delete(editKey(p)); closeUnusedFds(); renamePending(p);
+  // it was moved while it was open: its trim follows it now
+  if (editFor(p) && !fs.existsSync(p) && win && !win.isDestroyed()) win.webContents.send('lib-changed');
+});
 ipcMain.handle('qt-wave', wrap(async (_e, p, dur, buckets, tracks) => {
   if (!qtFiles.has(editKey(p))) throw new Error('Not open.');
   return { peaks: await waveform(p, dur, Math.max(50, Math.min(4000, buckets | 0)), tracks) };
@@ -2398,8 +2537,10 @@ ipcMain.handle('copy-clips', wrap(async (_e, list) => {
 ipcMain.handle('clip-rename', wrap(async (_e, p, title) => {
   if (!allowed(p) || !fs.existsSync(p)) throw new Error("That clip isn't there anymore.");
   const st = fs.statSync(p);
-  const { e } = await fileFacts(p, path.basename(p), st);
+  const { e, unread } = await fileFacts(p, path.basename(p), st);
+  if (unread) throw new Error(UNREAD);
   const all = names.all(), key = nameKey(st, e.meta, e.tags), t = cleanTitle(title);
+  followGrowth(p, st, key);
   if (t) all[key] = t; else delete all[key];
   names.save();
   dropPrepared(p); // ready-made copies carry the old name
@@ -2436,14 +2577,18 @@ ipcMain.handle('names-back', wrap(() => oneBatch(renameBack)));
 // Favorites: star or unstar clips (paths); returns the paths that changed
 ipcMain.handle('clip-fav', wrap(async (_e, paths, on) => {
   const all = favs.all(), done = [];
+  let busy = false;
   for (const p of [].concat(paths || [])) {
     if (!allowed(p) || !fs.existsSync(p)) continue;
     const st = fs.statSync(p);
-    const { e } = await fileFacts(p, path.basename(p), st);
+    const { e, unread } = await fileFacts(p, path.basename(p), st);
+    if (unread) { busy = true; continue; }
     const key = nameKey(st, e.meta, e.tags);
+    followGrowth(p, st, key);
     if (on) all[key] = Date.now(); else delete all[key];
     done.push(p);
   }
+  if (busy && !done.length) throw new Error(UNREAD);
   favs.save();
   return { paths: done, fav: !!on };
 }));
@@ -2642,7 +2787,7 @@ ipcMain.handle('lib-trash', wrap(async (_e, paths, confirmed) => {
 // a game's folder(s), e.g. "Peak" and "peak.exe" - only folders inside a clips folder, never
 // the clips folder itself
 // (nor a folder that is, or holds, another clips folder)
-const gameDir = d => inLibrary(d) && isDir(d) && !clipRoots.some(r => samePath(r, d) || isInside(d, r));
+const gameDir = d => inLibrary(d) && isDir(d) && !clipRoots.some(r => samePath(r, d) || inside(d, r));
 ipcMain.handle('lib-folder-stats', wrap(async (_e, dirs) => {
   const list = (Array.isArray(dirs) ? dirs : []).filter(gameDir);
   const st = list.map(folderStats).reduce((a, b) => ({ videos: a.videos + b.videos, other: a.other + b.other, bytes: a.bytes + b.bytes }), { videos: 0, other: 0, bytes: 0 });
@@ -2781,13 +2926,13 @@ ipcMain.handle('export-folder', wrap(async (_e, what) => {
   if (!p) return { changed: false };
   const cur = await libFolders();
   // adding a folder that holds the clip folders would list every clip twice
-  if (cur.some(f => isInside(p, f.path))) throw new Error('Your clip folders are inside that folder. Choose or make a folder just for exports.');
+  if (cur.some(f => inside(p, f.path))) throw new Error('Your clip folders are inside that folder. Choose or make a folder just for exports.');
   const s = readSettings();
   s.exportTo = p;
   const old = await oldExportsDir();
   if (old && samePath(old, p)) delete s.oldExportsOff; // the old exports folder, in use again
   writeSettings(s);
-  if (cur.some(f => samePath(f.path, p) || isInside(f.path, p))) return { changed: true };
+  if (cur.some(f => samePath(f.path, p) || inside(f.path, p))) return { changed: true };
   await setFolders([...cur.filter(f => f.kind !== 'trimmed').map(f => f.path), p]);
   return { changed: true, added: p };
 }));
