@@ -130,7 +130,7 @@ window.qtActivatePath = p => { const t = findTab(p); if (t) activate(t); return 
 window.closeActiveTab = () => qtHide();
 // what the app menu's Playback items do
 window.qtApi = {
-  toggle: () => toggle(), step: d => step(d), seek: d => seekTo(now() + d), loop: () => $('qtloop').click(),
+  toggle: () => toggle(), step: d => step(d), seek: d => seekTo(now() + d), loop: () => $('qtloop').click(), watch: d => watchStep(d),
   isLoop: () => Q.loop, hasPrev: () => !!neighbor(-1), hasNext: () => !!neighbor(1),
   copy: () => exportAs('video', 'clipboard'), rename: () => editTitle(),
   t: () => Q.t, seekTo: t => seekTo(t), // tests: the playhead in clip time
@@ -234,6 +234,7 @@ async function load(tab, el) {
   Q.t = qclamp(own && JN.startAt() != null ? JN.startAt() : st ? st.t : Q.tin, Q.tin, Q.tout);
   Q.groups = groupsFrom(info, st ? st.audio : e && e.audio);
   Q.speed = cleanSpeed(st ? st.speed : e && e.speed);
+  if (!own) setWatch(1, true);
   renderSpeed();
   // silent tracks come with the clip (main proves them while it opens), so the rows are built folded;
   // tracks it couldn't settle are decoded in the background and fold later if they turn out silent
@@ -268,7 +269,7 @@ async function load(tab, el) {
       .concat(FX.sounds().filter(x => !x.missing).map(soundSpec), carriedSpecs(), pieceSpecs(c.path));
     if (pre && pre.session) { Q.session = pre.session; for (const x of specs) if (!Q.session.has(x.key)) await Q.session.add(x).catch(() => { /* said below */ }); }
     else if (specs.length) Q.session = await window.ClipAudio.Session.open(specs, reader);
-    if (Q.session) { Q.session.setMap(FX.map()); if (Q.session.bad.size) noPreview(FX.sounds().find(x => Q.session.bad.has(x.path))); }
+    if (Q.session) { Q.session.setMap(FX.map()); Q.session.setRate(Q.watch); if (Q.session.bad.size) noPreview(FX.sounds().find(x => Q.session.bad.has(x.path))); }
   } catch (err) { Q.session = null; status("The sound can't be previewed for this clip (the export still has it).", 'err', 8000); }
   if (gen !== Q.gen) { closeMedia(); return; }
   applyGains();
@@ -805,13 +806,41 @@ function setSpeed(v) {
   scheduleSave();
 }
 
+// ---------- watching slower or faster: only here, nothing that's made changes, and the next clip plays normally again ----------
+const WATCH = [0.25, 0.5, 0.75, 1, 1.5, 2];
+Q.watch = 1;
+const WATCH_BTNS = ['qtwatch', 'etlwatch', 'fswatch'];
+function setWatch(v, quiet) {
+  if (!quiet) flash(h('span', 'qt-flashn', `${v}×`));
+  if (v === Q.watch) return;
+  const at = now();
+  Q.watch = v;
+  if (window.ClipAudio) window.ClipAudio.setWatch(v);
+  if (Q.session) Q.session.setRate(v);
+  else if (Q.playing) Q.base = { t: at, p: performance.now() };
+  if (Q.player) Q.player.pace = v;
+  for (const id of WATCH_BTNS) {
+    const b = $(id);
+    b.classList.toggle('on', v !== 1);
+    b.replaceChildren(v === 1 ? icoSpan('speed') : h('span', 'qt-watchn', `${v}×`));
+    b.dataset.tip = v === 1 ? 'Watch slower or faster (Shift+, or .)' : `Watching at ${v}×. The clip stays as it is.`;
+  }
+}
+const watchStep = d => setWatch(WATCH[qclamp(WATCH.indexOf(Q.watch) + d, 0, WATCH.length - 1)]);
+for (const id of WATCH_BTNS) $(id).onclick = e => {
+  e.stopPropagation();
+  if (menuOpenFor(id)) return;
+  menuAbove(id, [{ text: 'Only while you watch', run: () => {}, disabled: true }, '-',
+    ...[...WATCH].reverse().map(v => ({ text: v === 1 ? 'Normal' : `${v}×`, check: v === Q.watch, run: () => setWatch(v) }))]);
+};
+
 // ---------- playback ----------
 // with no sound playing, the picture keeps the timeline's time (speed parts included)
 const clock = () => {
   if (Q.starting) return Q.base.t;
   if (Q.session && Q.session.playing) return Q.session.audible;
   const m = FX.map();
-  return m.toClip(m.toOut(Q.base.t) + (performance.now() - Q.base.p) / 1000);
+  return m.toClip(m.toOut(Q.base.t) + (performance.now() - Q.base.p) / 1000 * Q.watch);
 };
 async function play(from = Q.t) {
   if (!Q.player || !Q.dur) return;
@@ -821,6 +850,7 @@ async function play(from = Q.t) {
   for (const b of [$('qtplay'), $('etlplay'), $('fsplay')]) setIco(b.firstElementChild, 'pause');
   Q.base = { t: from, p: performance.now() };
   fsWake();
+  Q.player.pace = Q.watch;
   Q.player.play(clock, from);
   if (Q.session) await Q.session.play(from);
   Q.base = { t: from, p: performance.now() };
@@ -884,8 +914,11 @@ $('qtstage').addEventListener('click', e => { if (!e.composedPath().some(n => n.
 function stageToggle() {
   if (!Q.player || Q.exporting) return;
   toggle();
+  flash(icoSpan(Q.playing ? 'play' : 'pause'));
+}
+function flash(what) {
   const f = $('qtflash');
-  f.replaceChildren(icoSpan(Q.playing ? 'play' : 'pause'));
+  f.replaceChildren(what);
   f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
 }
 
@@ -919,7 +952,7 @@ $('fsexit').onclick = () => setFull(false);
 function fsWake() {
   clearTimeout(FS.idle);
   $('qtstage').classList.remove('fsidle');
-  if (FS.on && Q.playing && !FS.drag) FS.idle = setTimeout(() => { if (FS.on && Q.playing && !FS.drag && !$('qtfsbar').matches(':hover')) $('qtstage').classList.add('fsidle'); }, 2500);
+  if (FS.on && Q.playing && !FS.drag) FS.idle = setTimeout(() => { if (FS.on && Q.playing && !FS.drag && $('ctxmenu').hidden && !$('qtfsbar').matches(':hover')) $('qtstage').classList.add('fsidle'); }, 2500);
 }
 $('qtstage').addEventListener('pointermove', () => { if (FS.on) fsWake(); });
 // the mouse leaving the player (another screen, another window) hides the bar at once while playing
@@ -1584,7 +1617,7 @@ const favNow = () => !!libClip().fav;
 const KEYS = () => [['↑  ↓', 'Previous / next clip'], ['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead (paused, it can leave the trim)'],
   ['1  2  3  4', `Trim: keep the last ${LAST.join(', ').replace(/, (\d+)$/, ' or $1')} seconds`], ['0', 'Trim: the whole clip'], ['Del', 'Trim: delete the clip'],
   ['E', 'Edit / back to Trim'], ['T G S A', 'Edit: text, picture, shape, add audio'], ['V  C', 'Edit: select / razor (cut)'], ['Del', 'Edit: delete the selected effect'], ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], [',  .', 'One frame back / forward'], ['←  →', 'One frame (Shift = 1 second)'],
-  ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Jump to start / end of the trim'], ['F', 'Full screen (Esc leaves)'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
+  ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Jump to start / end of the trim'], ['Shift+,  .', 'Watch slower / faster (the clip stays as it is)'], ['F', 'Full screen (Esc leaves)'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
   ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
 window.qtKeys = KEYS; // the ☰ menu's Keyboard Shortcuts lists them too
 $('qthelp').onclick = e => {
@@ -1598,11 +1631,13 @@ $('qthelp').onclick = e => {
 function closeHelp() { const b = $('qthelpbox'); if (b) { popOut(b); b.remove(); } }
 document.addEventListener('pointerdown', e => { const b = $('qthelpbox'); if (b && !b.contains(e.target) && e.target.closest('#qthelp') === null) closeHelp(); });
 
-const FS_KEYS = [' ', 'arrowleft', 'arrowright', ',', '.', 'j', 'l', 'home', 'end'];
+const FS_KEYS = [' ', 'arrowleft', 'arrowright', ',', '.', '<', '>', 'j', 'l', 'home', 'end'];
 function onKey(e) {
   if (!Q.visible) return;
   if (document.querySelector('.modal-ov')) return; // a dialog is open
-  const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+  const ctrl = e.ctrlKey || e.metaKey;
+  let k = e.key.toLowerCase();
+  if (e.shiftKey && !ctrl && !e.altKey) { if (e.code === 'Comma') k = '<'; else if (e.code === 'Period') k = '>'; } // (other keyboards have other signs there)
   // Settings is over the editor: Esc closes it, and no key reaches the clip behind it
   if (settingsOpen()) { if (k === 'escape') { e.preventDefault(); e.stopPropagation(); closeSettings(); } return; }
   // text boxes (times, names) handle their own keys
@@ -1610,6 +1645,7 @@ function onKey(e) {
   e.stopPropagation();
   // full screen: F or Esc leaves; only the playback keys work there
   if (FS.on) {
+    if (k === 'escape' && !$('ctxmenu').hidden) { e.preventDefault(); hideMenu(); return; }
     if (k === 'escape' || (k === 'f' && !ctrl && !e.altKey)) { e.preventDefault(); setFull(false); return; }
     if (!(ctrl && k === 'w') && (ctrl || e.altKey || !FS_KEYS.includes(k))) { e.preventDefault(); return; }
     fsWake();
@@ -1653,6 +1689,8 @@ function onKey(e) {
   else if (k === 'o') markOut(now());
   else if (k === 'arrowleft') { pause(); stepBy(-(e.shiftKey ? 1 : frameStep)); }
   else if (k === 'arrowright') { pause(); stepBy(e.shiftKey ? 1 : frameStep); }
+  else if (k === '<') watchStep(-1);
+  else if (k === '>') watchStep(1);
   else if (k === ',') { pause(); stepBy(-frameStep); }
   else if (k === '.') { pause(); stepBy(frameStep); }
   else if (k === 'j') stepBy(-skipSecs());

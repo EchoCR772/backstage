@@ -489,7 +489,7 @@ export class ElementPlayer {
       if (gen !== this.gen) return;
       const diff = this.v.currentTime - clock();
       if (Math.abs(diff) > 0.15) this.v.currentTime = clock();
-      else this.v.playbackRate = Math.abs(diff) > 0.03 ? (diff > 0 ? 0.97 : 1.03) : 1;
+      this.v.playbackRate = (this.pace || 1) * (Math.abs(diff) > 0.03 ? (diff > 0 ? 0.97 : 1.03) : 1); // (pace: watched slower or faster)
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);

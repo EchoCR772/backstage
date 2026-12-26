@@ -546,6 +546,11 @@ body.dropping .drop-card{transform:none}
 .qt-msg{position:absolute;color:var(--mute);font-size:13px}
 .qt-flash{position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:12px;background:rgba(0,0,0,.55);color:#fff;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none}
 .qt-flash .ico{width:30px;height:30px}
+.qt-flashn{font-size:18px;font-weight:700}
+.qt-watch{color:var(--mute)}
+.qt-watch:hover,.qt-watch.on{color:#fff}
+.qt-watch.on{width:auto;min-width:30px;padding:0 7px}
+.qt-watchn{font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums}
 .qt-flash.go{animation:qtflash .5s ease-out}
 @keyframes qtflash{0%{opacity:1;transform:scale(.9)}100%{opacity:0;transform:scale(1.15)}}
 .qt-tl{margin-top:12px;background:var(--qt-card);border:1px solid var(--qt-line);border-radius:10px;padding:6px 0 10px;flex:none}
@@ -1121,7 +1126,7 @@ body.editlevel #libside{align-self:start;height:calc(100% - var(--qttlh,330px))}
 #edittabs::-webkit-scrollbar{display:none}
 #libside.collapsed .etab{gap:3px;margin:0 0 6px;padding:0}
 #libside.collapsed .etab .gav{width:44px;height:44px}
-#ctxmenu[data-for="gsort"]{min-width:0}
+#ctxmenu[data-for="gsort"],#ctxmenu:is([data-for=qtwatch],[data-for=etlwatch],[data-for=fswatch]){min-width:0}
 #ctxmenu[data-for="gsort"] button{padding-right:16px}
 
 /* zoom steps */
@@ -1148,6 +1153,7 @@ body.editlevel #libside{align-self:start;height:calc(100% - var(--qttlh,330px))}
 /* full screen (F): the picture fills the screen with a play bar over it that hides while playing */
 .qt-fsbar{display:none}
 body.qtfull #qt{z-index:35}
+body.qtfull #ctxmenu{z-index:36}
 body.qtfull #titlebar{-webkit-app-region:no-drag}
 body.qtfull .qt-stage{position:fixed;inset:0;z-index:100;background:#000;border:0;border-radius:0;cursor:default}
 body.qtfull .qt-stage .qt-view{outline:0;border-radius:0}

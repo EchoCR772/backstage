@@ -25,6 +25,8 @@ function getCtx() {
   }
   return ctx;
 }
+let watch = 1;            // how fast it's watched: only what you see and hear, never the export
+function setWatch(v) { watch = v; }
 function setListen(v) {
   listenLevel = v;
   if (listen) listen.gain.setTargetAtTime(v, ctx.currentTime, 0.012);
@@ -55,6 +57,7 @@ class Session {
     // The timeline's time (TimeMap): the clip's own sound follows it (sped up or slowed down with its
     // pitch kept, silent in a muted part); added sounds play on the timeline at their own speed.
     this.map = SAME;
+    this.rate = watch;         // timeline seconds per second of listening
   }
 
   // specs: [{ key, path, index, offset?, from?, to?, out? }]; reader: { size(path), read(path, start, end) }
@@ -125,12 +128,12 @@ class Session {
     return knownLatency;
   }
   // timeline time of the sample being handed to the output right now
-  get otime() { return this.playing ? this.ctx.currentTime - this.startCtx + this.opos : this.opos; }
+  get otime() { return this.playing ? (this.ctx.currentTime - this.startCtx) * this.rate + this.opos : this.opos; }
   // clip time of the sample being handed to the output right now
   get time() { return this.map.toClip(this.otime); }
   // clip time of what is actually coming out of the speakers (latency fixed per play() so the
   // estimate doesn't jump mid-playback)
-  get audible() { return this.playing ? this.map.toClip(this.otime - this.lat) : this.map.toClip(this.opos); }
+  get audible() { return this.playing ? this.map.toClip(this.otime - this.lat * this.rate) : this.map.toClip(this.opos); }
   // the timeline's time changed (a speed part, the trim's speed): playing carries on from the same moment
   setMap(m) {
     m = m || SAME;
@@ -140,6 +143,15 @@ class Session {
     this.playing = false; this.halt();
     this.map = m;
     this.play(at);
+  }
+
+  // watched slower or faster: playing carries on from the same moment
+  setRate(v) {
+    if (v === this.rate) return;
+    const at = this.audible, on = this.playing;
+    if (on) { this.playing = false; this.halt(); }
+    this.rate = v;
+    if (on) this.play(at);
   }
 
   // Start so that clip time `pos` is heard right now - i.e. in step with a video that starts
@@ -153,7 +165,7 @@ class Session {
     if (this.ctx.state !== 'running') await this.ctx.resume();
     this.halt();
     this.lat = this.latency;
-    const skip = LEAD + this.lat - videoLag;
+    const skip = (LEAD + this.lat - videoLag) * this.rate;
     this.opos = this.map.toOut(pos) + skip;
     this.startCtx = this.ctx.currentTime + LEAD;
     this.playing = true;
@@ -162,7 +174,7 @@ class Session {
   }
   pause() {
     if (!this.playing) return;
-    this.opos = this.otime - this.lat;
+    this.opos = this.otime - this.lat * this.rate;
     this.playing = false;
     this.halt();
   }
@@ -174,13 +186,13 @@ class Session {
   }
 
   async pump(t, gen) {
-    const map = this.map, off = t.offset || 0, from = t.from, to = t.to;
+    const map = t.out ? SAME : this.map, rate = this.rate, off = t.offset || 0, from = t.from, to = t.to;
     // where this track's file starts playing: timeline time for added sounds, clip time for the clip's own
-    const here = t.out ? Math.max(0, this.opos) : Math.max(0, map.toClip(Math.max(0, this.opos)));
+    const here = Math.max(0, map.toClip(Math.max(0, this.opos)));
     const fpos = Math.max(from ?? 0, here + off);
     if (to != null && fpos >= to) return;
     // context time a file time is heard at
-    const when = ft => this.startCtx + ((t.out ? ft - off : map.toOut(ft - off)) - this.opos);
+    const when = ft => this.startCtx + (map.toOut(ft - off) - this.opos) / rate;
     const startNode = (buffer, at, skip, len) => {
       const now = this.ctx.currentTime;
       const node = this.ctx.createBufferSource();
@@ -194,7 +206,7 @@ class Session {
     };
     // another speed somewhere: the clip's sound goes through one time-stretcher (at 1x it passes the
     // sound through unchanged) and comes out as one continuous stream; a muted part starts it afresh
-    const plain = t.out || map.identity;
+    const plain = map.identity && rate === 1;
     let st = null, outAt = 0;
     try {
       for await (const { buffer, timestamp: ts } of t.sink.buffers(fpos + t.zero)) {
@@ -212,8 +224,8 @@ class Session {
             if (sg.mute) { st = null; continue; }
             const i0 = Math.round((sg.c0 - (timestamp - off)) * sr), n = Math.max(0, Math.min(buffer.length - i0, Math.round((sg.c1 - sg.c0) * sr)));
             if (!n) continue;
-            if (!st) { st = new Stretcher(buffer.numberOfChannels, sg.rate); outAt = when(sg.c0 + off); }
-            st.rate = sg.rate;
+            if (!st) { st = new Stretcher(buffer.numberOfChannels, sg.rate * rate); outAt = when(sg.c0 + off); }
+            st.rate = sg.rate * rate;
             const chans = [];
             for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c).subarray(i0, i0 + n));
             const out = st.push(chans);
@@ -242,5 +254,5 @@ class Session {
   }
 }
 
-window.ClipAudio = { Session, setListen };
+window.ClipAudio = { Session, setListen, setWatch };
 window.dispatchEvent(new Event('clipaudio-ready'));

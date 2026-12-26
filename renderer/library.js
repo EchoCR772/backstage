@@ -569,6 +569,9 @@ $('appmenu').onclick = e => {
       { text: `Back ${skipSecs()} Seconds`, hint: 'J', run: () => q.seek(-skipSecs()), disabled: !ed },
       { text: `Forward ${skipSecs()} Seconds`, hint: 'L', run: () => q.seek(skipSecs()), disabled: !ed },
       '-',
+      { text: 'Watch Slower', hint: 'Shift+,', run: () => q.watch(-1), disabled: !ed },
+      { text: 'Watch Faster', hint: 'Shift+.', run: () => q.watch(1), disabled: !ed },
+      '-',
       { text: 'Loop Trim', check: q ? q.isLoop() : true, run: () => q.loop(), disabled: !ed },
     ] },
     { text: 'Help', sub: [
@@ -2390,7 +2393,7 @@ function dropMenuCard() {
   clearTimeout(preview.timer);
   if (preview.el === el) stopPreview();
 }
-const MENU_BUTTONS = ['appmenu', 'libsort', 'gsortbtn', 'gpsort', 'qtsavemenu', 'qtcopymenu', 'qtmore']; // buttons that open a menu; clicking one again closes it
+const MENU_BUTTONS = ['appmenu', 'libsort', 'gsortbtn', 'gpsort', 'qtsavemenu', 'qtcopymenu', 'qtmore', 'qtwatch', 'etlwatch', 'fswatch']; // buttons that open a menu; clicking one again closes it
 function hideMenu() { const m = $('ctxmenu'); if (MK.used && inMenu(document.activeElement)) menuFocusBack(); if (!m.hidden) { popOut(m, true); m.hidden = true; } closeSub(); dropMenuCard(); for (const id of MENU_BUTTONS) { const b = $(id); if (b) b.classList.remove('open'); } }
 // While any menu is open, a click outside it only closes it (like Discord): clicking the button that
 // opened it closes it, and clicking a card doesn't also open the clip. Every menu goes through
