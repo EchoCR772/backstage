@@ -28,6 +28,7 @@
       "preload.js",
       "smartcut.js",
       "silence.js",
+      "joinclips.js",
       "renderer/**",
       "build/icon.png",
       "package.json",

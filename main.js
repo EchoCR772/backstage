@@ -12,6 +12,7 @@ try {
 } catch (e) { /* fall back to PATH below */ }
 if (!FFMPEG || !fs.existsSync(FFMPEG)) FFMPEG = 'ffmpeg';
 if (process.env.BACKSTAGE_FFMPEG) FFMPEG = process.env.BACKSTAGE_FFMPEG; // tests: the Linux build can't read MPEG-TS
+const joinclips = require('./joinclips.js');
 const smartcut = require('./smartcut.js');
 const { provenSilent } = require('./silence.js');
 const TimeMap = require('./renderer/timemap.js');
@@ -749,7 +750,10 @@ function colourOf(info) {
   return out;
 }
 const sizeName = b => b >= 1073741824 ? `${+(b / 1073741824).toFixed(2)} GB` : `${Math.round(b / 1048576)} MB`;
-async function fxMake({ src, info, start, length, list, fx, target, out, progress, job, audioOnly, mark = ['-movflags', '+faststart'], speed = 1 }) {
+// piece: one clip of a joined video (joinclips.js) instead of a file of its own: { w, h, level, fps, k, sized, soft } = the
+// joined video's size and H.264 level, this clip's frame rate and bitrate, whether that rate is a limit, and whether to leave
+// the graphics card out
+async function fxMake({ src, info, start, length, list, fx, target, out, progress, job, audioOnly, mark = ['-movflags', '+faststart'], speed = 1, piece = null }) {
   fx = fx || { crop: null, layers: [], sounds: [], vpts: {}, fades: {}, cuts: {}, speeds: [] };
   const cuts = fx.cuts || {};
   // The first frame is the one showing at the start. A saved start is rounded to a millisecond, which can land
@@ -783,12 +787,19 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   const en = l => `gte(t,${f6(Math.max(0, l.start - O0 - 0.0005))})*lt(t,${f6(l.end - O0 - 0.0005)})`;
   // drawn layers are turned into the clip's own kind of colours (left to itself ffmpeg uses the old TV one,
   // which shifts them); a clip that doesn't say gets what players assume for its size
-  const col = colourOf(info), matrix = ['bt470bg', 'smpte170m'].includes(col.matrix) || (!col.matrix && H < 720) ? 'bt601' : col.matrix && col.matrix.startsWith('bt2020') ? 'bt2020' : 'bt709';
+  const col = colourOf(info), hdr = !!piece && !audioOnly && /^(smpte2084|arib-std-b67)$/.test(col.transfer || '');
+  // (joined clips all get the usual colours; an HDR one is brought down to them first, or it would look washed out)
+  if (hdr) {
+    const o = next();
+    parts.push(`${cur}zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.5:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p${o}`); cur = o;
+    Object.assign(col, { range: 'tv', matrix: 'bt709', primaries: 'bt709', transfer: 'bt709' });
+  }
+  const matrix = ['bt470bg', 'smpte170m'].includes(col.matrix) || (!col.matrix && H < 720) ? 'bt601' : col.matrix && col.matrix.startsWith('bt2020') ? 'bt2020' : 'bt709';
   const colours = `out_color_matrix=${matrix}:out_range=${col.range === 'pc' ? 'pc' : 'tv'}`;
   // target size: the bitrate that fits, and a smaller picture when that's too few bits for it
   let vk = Math.round(Math.max(2000, sourceKbps(info) * (cw * ch) / (W * H))), ow = cw, oh = ch, ofps = fps;
   const hasAudio = list.length || fx.sounds.length;
-  let sized = false; // encoding to a bitrate that fits the target (else the normal quality settings)
+  let sized = !!(piece && piece.sized); // encoding to a bitrate that fits the target (else the normal quality settings)
   if (target && !audioOnly) {
     const fit = Math.floor(target * 8 / 1000 / outLen * 0.93 - (hasAudio ? 160 : 0));
     if (fit < 150) throw Object.assign(new Error(`It's too long to fit in ${sizeName(target)}. Trim it shorter first.`), { tooLong: true });
@@ -800,6 +811,7 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     if (bpp() < 0.05 && ofps > 60) ofps = 60;
     if (bpp() < 0.05 && ofps > 30) ofps = 30;
   }
+  if (piece && !audioOnly) { vk = piece.k; ofps = piece.fps; }
   if (!audioOnly) {
     if (fx.crop) { const o = next(); parts.push(`${cur}crop=${cw}:${ch}:${cx}:${cy}${o}`); cur = o; }
     const zooms = fx.layers.filter(l => l.type === 'zoom' && l.end > start && l.start < end); // clip time
@@ -833,10 +845,19 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
       parts.push(`${cur}split=2${a}${b}`, `${b}crop=${bw}:${bh}:${bx}:${by},boxblur=${r}:3:${rc}:3${c}`, `${a}${c}overlay=${bx}:${by}:enable='${en(l)}'${o}`); cur = o;
     }
     const post = [];
-    if (ow !== cw || oh !== ch) post.push(`scale=${ow}:${oh}:flags=lanczos`);
-    if (ofps !== fps && map.identity) post.push(`fps=${ofps}`);
+    if (piece) post.push(`fps=${f4(ofps)}:start_time=0`);
+    else if (ow !== cw || oh !== ch) post.push(`scale=${ow}:${oh}:flags=lanczos`);
+    if (ofps !== fps && map.identity && !piece) post.push(`fps=${ofps}`);
     if (fx.fades.vin) post.push(`fade=t=in:st=0:d=${f4(fx.fades.vin)}`);
     if (fx.fades.vout) post.push(`fade=t=out:${fadeOut(fx.fades.vout)}`);
+    // a joined clip: as big as fits in the joined video with black around it, in the shared colours, and exactly as
+    // many frames as its length (the last one is repeated when the clip stops a little early)
+    if (piece) {
+      const from = matrix.startsWith('bt') ? `in_color_matrix=${matrix}:` : '', wide = col.range ? `in_range=${col.range}:` : '';
+      post.push(`scale=${piece.w}:${piece.h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:${from}${wide}out_color_matrix=bt709:out_range=tv`,
+        `pad=${piece.w}:${piece.h}:(ow-iw)/2:(oh-ih)/2`, 'setsar=1', 'format=yuv420p', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
+        'tpad=stop_mode=clone:stop_duration=1', `trim=end_frame=${Math.max(1, Math.round(outLen * ofps))}`, `setpts=N/${f4(ofps)}/TB`);
+    }
     post.push('format=yuv420p');
     parts.push(`${cur}${post.join(',')}[vout]`);
   }
@@ -892,8 +913,9 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     parts.push(`${labels.join('')}${[mix, 'apad', ...af].join(',')}[aout]`);
     alabel = '[aout]';
   }
+  if (piece && !alabel) { parts.push('anullsrc=r=48000:cl=stereo[aout]'); alabel = '[aout]'; } // a silent clip keeps its place
   if (audioOnly && !alabel) throw new Error('All the audio is muted, so there is nothing to export.');
-  const enc = audioOnly ? null : await pickEncoder();
+  const enc = audioOnly ? null : piece && piece.soft ? { name: 'libx264', args: X264 } : await pickEncoder();
   const vargs = (e, k) => {
     if (!sized) return e.args(k);
     if (e.name === 'libx264') return ['-c:v', 'libx264', '-preset', 'veryfast', '-b:v', `${k}k`, '-maxrate', `${k}k`, '-bufsize', `${k * 2}k`, '-pix_fmt', 'yuv420p'];
@@ -906,11 +928,11 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   if (script) fs.writeFileSync(script, graph);
   const build = (e, k) => {
     const a = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', ...inputs, ...(script ? ['-filter_complex_script', script] : ['-filter_complex', graph])];
-    if (!audioOnly) a.push('-map', '[vout]', ...vargs(e, k));
-    if (alabel) a.push('-map', alabel, ...(audioOnly ? ['-c:a', 'libmp3lame', '-b:a', '192k'] : ['-c:a', 'aac', '-b:a', '160k']));
+    if (!audioOnly) a.push('-map', '[vout]', ...vargs(e, k), ...(piece ? ['-bf', '0', '-profile:v', 'high', ...(e.name === 'libx264' ? ['-level', piece.level] : []), '-video_track_timescale', '90000'] : []));
+    if (alabel) a.push('-map', alabel, ...(piece ? ['-c:a', 'pcm_s16le', '-ar', '48000'] : audioOnly ? ['-c:a', 'libmp3lame', '-b:a', '192k'] : ['-c:a', 'aac', '-b:a', '160k']));
     else a.push('-an');
-    a.push('-t', outLen.toFixed(3));
-    if (!audioOnly) a.push(...mark);
+    a.push('-t', outLen.toFixed(piece ? 6 : 3));
+    if (!audioOnly && !piece) a.push(...mark);
     a.push(out);
     return a;
   };
@@ -939,20 +961,26 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
 // Backstage's marker on every video it makes: what the original was (type, recorder, game, date), so the
 // new file shows under Edited and in the right place whatever it's called later. Written as named MP4
 // tags (use_metadata_tags), read back by readMp4Tags.
-async function markFor(src, what) {
-  const args = ['-movflags', '+faststart+use_metadata_tags'];
+const MARK = ['-movflags', '+faststart+use_metadata_tags'];
+async function markTags(src, what) {
+  const st = fs.statSync(src), { e } = await fileFacts(src, path.basename(src), st);
+  const lib = (await libFolders()).find(f => !f.missing && inside(f.path, src));
+  const parts = lib ? path.relative(lib.path, src).split(path.sep) : [];
+  const f = clipFacts(path.basename(src), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind);
+  return {
+    backstage: f.kind === 'export' ? 'export' : what, backstage_kind: f.type || '', backstage_origin: f.origin || '',
+    backstage_game: f.rawGame && f.rawGame !== 'Other' ? f.rawGame : '', backstage_date: String(Math.round(f.date)),
+  };
+}
+const tagArgs = tags => [...MARK, ...Object.entries(tags).flatMap(([k, v]) => (v ? ['-metadata', `${k}=${v}`] : []))];
+const markFor = (src, what) => markTags(src, what).catch(() => ({ backstage: what })).then(tagArgs);
+// a joined video: what all its clips have in common, and the date of the newest
+async function markJoined(paths) {
   try {
-    const st = fs.statSync(src), { e } = await fileFacts(src, path.basename(src), st);
-    const lib = (await libFolders()).find(f => !f.missing && inside(f.path, src));
-    const parts = lib ? path.relative(lib.path, src).split(path.sep) : [];
-    const f = clipFacts(path.basename(src), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind);
-    const tags = {
-      backstage: f.kind === 'export' ? 'export' : what, backstage_kind: f.type || '', backstage_origin: f.origin || '',
-      backstage_game: f.rawGame && f.rawGame !== 'Other' ? f.rawGame : '', backstage_date: String(Math.round(f.date)),
-    };
-    for (const [k, v] of Object.entries(tags)) if (v) args.push('-metadata', `${k}=${v}`);
-  } catch (err) { args.push('-metadata', `backstage=${what}`); }
-  return args;
+    const all = await Promise.all(paths.map(p => markTags(p, 'export'))), same = k => (all.every(t => t[k] === all[0][k]) ? all[0][k] : '');
+    return tagArgs({ backstage: 'export', backstage_kind: same('backstage_kind') || 'clip', backstage_origin: same('backstage_origin'),
+      backstage_game: same('backstage_game'), backstage_date: String(Math.max(...all.map(t => +t.backstage_date || 0)) || Date.now()) });
+  } catch (e) { return tagArgs({ backstage: 'export' }); }
 }
 // every sound track copied, except kinds that don't belong in an MP4 (a WebM's Vorbis, an MKV's uncompressed sound)
 const tracksAsTheyAre = info => ['-c:a', 'copy', ...info.audio.flatMap((a, i) => (/^(vorbis|pcm_)/i.test(a.codec || '') ? [`-c:a:${i}`, 'aac', `-b:a:${i}`, '192k'] : []))];
@@ -1263,25 +1291,24 @@ async function qtExport(o) {
   let out;
   if (dest === 'clipboard' || dest === 'temp') out = path.join(tempDir('copy'), outName(src, title) + ext);
   else if (dest === 'saveas') {
-    const r = await dialog.showSaveDialog(win, {
-      title: audioOnly ? 'Export audio as' : 'Export clip as',
-      defaultPath: freeName(exportFolder(src), outName(src, title), ext),
-      filters: audioOnly ? [{ name: 'MP3 audio', extensions: ['mp3'] }] : [{ name: 'MP4 video', extensions: ['mp4'] }],
-    });
-    if (r.canceled || !r.filePath) return { cancelled: true };
-    // "clip v1.5" has no ending of its own, and ffmpeg can't make a file it doesn't know the ending of
-    out = (audioOnly ? /\.(mp3|m4a|wav)$/i : /\.(mp4|m4v|mov|mkv)$/i).test(r.filePath) ? r.filePath : freeName(path.dirname(r.filePath), path.basename(r.filePath), ext);
+    out = await askWhere(freeName(exportFolder(src), outName(src, title), ext), audioOnly);
+    if (!out) return { cancelled: true };
     if (samePath(out, src)) throw new Error('To overwrite the original, use Replace Original in the Export menu.');
-    const used = o.fx !== undefined ? o.fx : (editFor(src) || {}).fx; // (as saved: muted sounds too)
-    if (used && (used.sounds || []).some(s => s && typeof s.path === 'string' && samePath(s.path, out))) throw new Error('That file is a sound used in this clip. Pick another name.');
+    if (usesSound(src, o.fx, out)) throw new Error('That file is a sound used in this clip. Pick another name.');
   } else out = freeName(exportFolder(src), outName(src, title), ext);
 
-  // Over a file that's already there: made beside it and swapped in once it's done, so a cancelled or failed
-  // export leaves the old file as it was
+  const r = await intoPlace(out, async making => makeFile({ src, info, start, length, audioOnly, list, out: making, progress, job: state, fx, speed, target, mark: await markFor(src, 'export') }));
+  if (r.cancelled) return { cancelled: true };
+  return await exported({ out: r.out, dest, t0, smart: !!r.smart });
+}
+// make(file) makes a video or sound at `out`; resolves to { cancelled } or { out, ...what make gave }.
+// Over a file that's already there: made beside it and swapped in once it's done, so a cancelled or failed
+// export leaves the old file as it was
+async function intoPlace(out, make) {
   const making = fs.existsSync(out) ? partFile(out, 'exporting', path.extname(out)) : out;
   if (making !== out) state.part = making;
   try {
-    const r = await makeFile({ src, info, start, length, audioOnly, list, out: making, progress, job: state, fx, speed, target, mark: await markFor(src, 'export') });
+    const r = await make(making);
     if (r.cancelled) { fs.rmSync(making, { force: true }); return { cancelled: true }; }
     if (!r.ok) { fs.rmSync(making, { force: true }); throw new Error('Export failed: ' + r.err.join(' | ')); }
     if (making !== out) {
@@ -1293,8 +1320,79 @@ async function qtExport(o) {
       state.part = null;
     }
     if (editFor(out)) setEdit(out, null); // a trim saved for an earlier file with this name isn't this one's
-    return await exported({ out, dest, t0, smart: !!r.smart });
+    return { ...r, out };
   } finally { state.part = null; }
+}
+// Several clips as one video, one after another as they're saved (trims, sound, effects, speed). o = { paths, as, dest, target }
+async function qtJoin(o) {
+  const { as, dest } = o, audioOnly = as === 'audio', t0 = Date.now(), ext = audioOnly ? '.mp3' : '.mp4';
+  const paths = (Array.isArray(o.paths) ? o.paths : []).filter(p => typeof p === 'string');
+  if (paths.length < 2) throw new Error('Joining takes at least two clips.');
+  const target = Number(o.target) > 0 && !audioOnly ? Math.min(4e9, Number(o.target)) : 0;
+  state.cancelled = false;
+  const jobs = [];
+  for (const p of paths) {
+    if (!allowed(p) || !fs.existsSync(p)) throw new Error(`${path.basename(p)} isn't there anymore.`);
+    let j;
+    try { j = await savedJob(p); } catch (e) { throw new Error(`${path.basename(p)} can't be read: ${e.message}`); }
+    if (!(j.end > j.start)) throw new Error(`${path.basename(p)} can't be read.`);
+    jobs.push({ src: p, ...j });
+  }
+  if (audioOnly && jobs.every(j => !j.sources.length && !(j.fx && j.fx.sounds.length))) throw new Error('These clips have no sound, or all of it is muted.');
+  const first = jobs[0], name = (first.title ? fileNameFor(first.title) || safeName(first.title) : outName(first.src, null).replace(/_trim$/, '')) + '_joined';
+  let out;
+  if (dest === 'clipboard' || dest === 'temp') out = path.join(tempDir('copy'), name + ext);
+  else {
+    const where = freeName(exportFolder(first.src), name, ext);
+    out = dest === 'saveas' ? await askWhere(where, audioOnly) : where;
+    if (!out) return { cancelled: true };
+    if (paths.some(p => samePath(p, out))) throw new Error('That file is one of the clips being joined. Pick another name.');
+    if (jobs.some(j => usesSound(j.src, undefined, out))) throw new Error('That file is a sound used in one of these clips. Pick another name.');
+  }
+  const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
+  const work = tempDir('join');
+  const parts = jobs.map(j => {
+    const { info, start, end, sources, fx, speed } = j, W = info.width || 1920, H = info.height || 1080, crop = (fx && fx.crop) || { w: 1, h: 1 };
+    const map = TimeMap.build((fx && fx.speeds) || [], speed, Math.max(end, info.duration || 0));
+    return {
+      name: j.title || path.basename(j.src), len: map.toOut(end) - map.toOut(start),
+      w: even(crop.w * W), h: even(crop.h * H), fps: info.topFps || info.fps || 30, codec: info.codec, kbps: sourceKbps(info) * crop.w * crop.h,
+      make: (piece, file, tell) => fxMake({ src: j.src, info, start, length: end - start, list: sources, fx, speed, out: file, progress: tell, job: state, audioOnly, piece: piece || {} }),
+    };
+  });
+  try {
+    const mark = await markJoined(paths), enc = audioOnly ? null : await pickEncoder();
+    const r = await intoPlace(out, async making => {
+      const x = await joinclips.join({ parts, work, out: making, target, mark, audioOnly, progress, job: state,
+        atOnce: enc && enc.name === 'libx264' ? 2 : 3, // (a graphics card has room for more than the processor does)
+        run: (args, length, tell) => runFfmpeg(args, length, tell, state),
+        stopAll: () => { for (const c of state.kids) { try { c.kill(); } catch (e) { /* already gone */ } } } });
+      if (x.tooLong) throw new Error(`Together they're too long to fit in ${sizeName(target)}. Trim them shorter or take one out.`);
+      if (x.over) throw new Error(`It came out over ${sizeName(target)}. Trim the clips shorter or take one out.`);
+      if (!x.ok && !x.cancelled && x.name) throw new Error(`"${x.name}" couldn't be joined: ${(x.err || []).join(' | ')}`);
+      if (!x.ok) return x;
+      const total = parts.reduce((s, p) => s + p.len, 0), got = await ffInfo(making);
+      if (Math.abs(got.duration - total) > 0.5) throw new Error(`The joined file came out ${Math.round(got.duration * 10) / 10} s long instead of ${Math.round(total * 10) / 10} s. One of the clips may be damaged.`);
+      return x;
+    });
+    if (r.cancelled) return { cancelled: true };
+    return { ...await exported({ out: r.out, dest, t0 }), clips: paths.length };
+  } finally { fs.rm(work, { recursive: true, force: true }, () => {}); }
+}
+// Export as: where to, or null when the dialog was closed
+async function askWhere(defaultPath, audioOnly) {
+  const r = await dialog.showSaveDialog(win, {
+    title: audioOnly ? 'Export audio as' : 'Export clip as', defaultPath,
+    filters: audioOnly ? [{ name: 'MP3 audio', extensions: ['mp3'] }] : [{ name: 'MP4 video', extensions: ['mp4'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  // "clip v1.5" has no ending of its own, and ffmpeg can't make a file it doesn't know the ending of
+  return (audioOnly ? /\.(mp3|m4a|wav)$/i : /\.(mp4|m4v|mov|mkv)$/i).test(r.filePath) ? r.filePath : freeName(path.dirname(r.filePath), path.basename(r.filePath), audioOnly ? '.mp3' : '.mp4');
+}
+// is that file a sound added to this clip (as saved: muted sounds too)?
+function usesSound(src, fx, file) {
+  const used = fx !== undefined ? fx : (editFor(src) || {}).fx;
+  return !!used && (used.sounds || []).some(s => s && typeof s.path === 'string' && samePath(s.path, file));
 }
 async function exported({ out, dest, t0, smart }) {
   state.outputs.add(out);
@@ -2863,6 +2961,7 @@ ipcMain.handle('qt-edit', wrap(async (_e, p, e) => { if (!allowed(p)) throw new 
 ipcMain.on('qt-edit-now', (ev, p, e) => { if (allowed(p)) setEdit(p, e); ev.returnValue = true; });
 const whileBusy = async fn => { state.busy++; try { return await fn(); } finally { state.busy--; } };
 ipcMain.handle('qt-export', wrap((_e, o) => whileBusy(() => qtExport(o || {}))));
+ipcMain.handle('qt-join', wrap((_e, o) => whileBusy(() => qtJoin(o || {}))));
 ipcMain.handle('qt-replace', wrap((_e, o) => whileBusy(() => qtReplace(o || {}))));
 // ---------- Free Up Space (see setAside) ----------
 ipcMain.handle('space-originals', wrap(async () => {

@@ -8,6 +8,7 @@
 // Uses the page's shared helpers from app.js / library.js ($, h, T, icoSpan, setIco, fmt, ...).
 import { GpuPlayer, ElementPlayer } from './gpuplayer.mjs';
 import { createFx, curveAt } from './fx.mjs';
+import { createJoin } from './join.mjs';
 
 const Q = {
   tabs: [], tab: null,      // open clips; the one shown in the editor (null: the library is showing)
@@ -38,6 +39,16 @@ const FX = createFx({
   // the timeline's time changed (a speed part, the trim's speed): the sound follows it
   mapChanged: m => { if (Q.session) Q.session.setMap(m); },
 });
+// several clips joined into one video: the strip above Trim's timeline (join.mjs)
+const JN = createJoin({
+  Q, goClip: (c, on) => goClip(c, on), play: t => play(t), pause: () => pause(), reader,
+  outLen: () => { const m = FX.map(); return m.toOut(Q.tout) - m.toOut(Q.tin); },
+  part: () => { const m = FX.map(), a = m.toOut(Q.tin), b = m.toOut(Q.tout); return b > a ? qclamp((m.toOut(Q.t) - a) / (b - a), 0, 1) : 0; },
+  marks: () => { for (const el of VL.els.values()) JN.mark(el); },
+  resized: () => fitPicture(),
+});
+window.qtJoin = JN; // Home's Join, the card menu and the tests
+window.startJoin = async clips => { JN.start(clips); await openQuickTrim(clips[0]); };
 const qpct = t => (Q.dur ? t / Q.dur * 100 : 0);
 let tabSeq = 0;
 
@@ -133,13 +144,21 @@ async function closeTab(tab, quiet) {
   if (i < 0) return;
   const away = tab === Q.loaded ? unload() : null;
   Q.tabs.splice(i, 1);
-  if (tab === Q.tab) { Q.tab = null; if (!quiet) { showEditor(false); navCommit(); } }
+  if (tab === Q.tab) {
+    Q.tab = null;
+    if (!quiet) {
+      const again = JN.leave();
+      if (again.length) { L.sel.clear(); for (const p of again) L.sel.add(p); showSel(); }
+      showEditor(false); navCommit();
+    }
+  }
   if (!quiet) await away; // saved and let go of (a new name is on the file by now)
 }
 // clips about to be deleted: close their tabs first so the files aren't in use
 window.qtCloseTabsFor = async (paths, dirs) => {
   const under = p => paths.some(x => samePathR(x, p)) || dirs.some(d => String(p).toLowerCase().startsWith(String(d).toLowerCase().replace(/[\\/]+$/, '') + (d.includes('\\') ? '\\' : '/')));
   for (const p of H.outside.keys()) if (under(p)) H.outside.delete(p);
+  JN.gone(under);
   for (const t of Q.tabs.slice()) if (under(t.clip.path)) await closeTab(t);
 };
 
@@ -159,7 +178,8 @@ async function load(tab, el) {
 
   // (the last clip is put away first when it's still being saved: it may be this one, opened again)
   if (Q.unsaved) { await Q.away; if (gen !== Q.gen) { el && el.classList.remove('opening'); return; } }
-  let r = await T.qtOpen(c.path);
+  const pre = JN.taken(c.path); // playing on through joined clips: this one was made ready before the last one ended
+  let r = pre ? pre.r : await T.qtOpen(c.path);
   el && el.classList.remove('opening');
   if (gen !== Q.gen) return;
   // a clip the recorder is still saving: say so and open it the moment it's done (the message waits a
@@ -196,7 +216,8 @@ async function load(tab, el) {
   if (info.encore && Q.groups.length > 1 && (!r.silent || (r.unsure && r.unsure.length))) findSilent(gen, c.path);
   FX.load(st ? st.fx : e && e.fx);
   // a clip that already has effects opens straight in Edit
-  setLevel(st && st.level ? st.level : FX.hasContent() ? 'edit' : 'trim', true);
+  setLevel(JN.has(c.path) ? 'trim' : st && st.level ? st.level : FX.hasContent() ? 'edit' : 'trim', true);
+  JN.opened();
   // added sounds: the editor may read them again if they're still there
   const snd = FX.sounds();
   Q.gone = new Set(); // added sounds whose files aren't there (undo and redo bring back sounds, not this)
@@ -207,9 +228,9 @@ async function load(tab, el) {
   layoutLane();
 
   // picture
-  const canvas = freshCanvas();
+  const canvas = freshCanvas(pre && pre.canvas);
   try {
-    Q.player = await GpuPlayer.open(c.path, canvas);
+    Q.player = pre ? pre.player : await GpuPlayer.open(c.path, canvas);
   } catch (err) {
     canvas.hidden = true;
     const v = $('qtvideo'); v.hidden = false;
@@ -222,7 +243,8 @@ async function load(tab, el) {
     await audioReady;
     const specs = Q.groups.flatMap(g => g.idx.map(i => ({ key: 't' + i, path: c.path, index: i })))
       .concat(FX.sounds().filter(x => !x.missing).map(soundSpec), pieceSpecs(c.path));
-    if (specs.length) Q.session = await window.ClipAudio.Session.open(specs, reader);
+    if (pre && pre.session) { Q.session = pre.session; for (const x of specs) if (!Q.session.has(x.key)) await Q.session.add(x).catch(() => { /* said below */ }); }
+    else if (specs.length) Q.session = await window.ClipAudio.Session.open(specs, reader);
     if (Q.session) { Q.session.setMap(FX.map()); if (Q.session.bad.size) noPreview(FX.sounds().find(x => Q.session.bad.has(x.path))); }
   } catch (err) { Q.session = null; status("The sound can't be previewed for this clip (the export still has it).", 'err', 8000); }
   if (gen !== Q.gen) { closeMedia(); return; }
@@ -316,6 +338,7 @@ function showHead() {
   $('qttitletext').textContent = clipTitle(c);
   $('qttitle').classList.toggle('named', !!c.title);
   $('qtsub').replaceChildren(...subParts(c));
+  if (FS.on) $('fstitle').textContent = clipTitle(c);
   document.title = clipTitle(c) + ' - ' + (window.APP_TITLE || T.appName);
 }
 function subParts(c) {
@@ -334,6 +357,7 @@ function subParts(c) {
 // a clip's file was renamed (Settings > File names): its tabs follow (the open clip is never renamed under the editor)
 window.qtClipMoved = (from, to, move) => {
   for (const t of Q.tabs) move(t.clip);
+  JN.moved(move);
   if (Q.clip) move(Q.clip);
   if (Q.visible) { renderClipList(true, true); if (Q.clip && samePathR(Q.clip.path, to)) showHead(); }
 };
@@ -341,6 +365,7 @@ window.qtTitleChanged = (p, title) => {
   const t = findTab(p);
   if (t) t.clip.title = title;
   if (Q.clip && samePathR(Q.clip.path, p)) { Q.clip.title = title; showHead(); refreshListCard(Q.clip); FX.renderTracks(); }
+  JN.opened(); // (its tile shows the name)
 };
 
 // the picture is as big as fits in the stage at its own shape, so its outline sits on the video
@@ -348,9 +373,9 @@ window.qtTitleChanged = (p, title) => {
 function fitPicture() { FX.layout(Q.t); }
 new ResizeObserver(fitPicture).observe($('qtstage'));
 
-function freshCanvas() {
+function freshCanvas(ready) {
   // a canvas can only ever have one kind of drawing context, so each clip gets a new one
-  const old = $('qtcanvas'), c = document.createElement('canvas');
+  const old = $('qtcanvas'), c = ready || document.createElement('canvas');
   c.id = 'qtcanvas';
   old.replaceWith(c);
   $('qtvideo').hidden = true;
@@ -379,11 +404,13 @@ function neighbor(d) {
 }
 async function step(d) { const c = neighbor(d); if (c) await goClip(c); }
 // the editor moves on to another clip (its edits are saved first)
-async function goClip(c) {
-  if (!c || !Q.tab) return;
+// false when it stays where it is. playing: joined clips playing one after another (no step for Back)
+async function goClip(c, playing) {
+  if (!c || !Q.tab) return false;
   if (!Q.goal && Q.clip && samePathR(c.path, Q.clip.path)) return;
+  if (!playing) JN.solo();
   Q.goal = c; Q.next = [];
-  try { await openNext(c); } finally {
+  try { return await openNext(c, playing); } finally {
     if (Q.goal === c) {
       const next = Q.next;
       Q.goal = null; Q.next = [];
@@ -392,18 +419,19 @@ async function goClip(c) {
   }
 }
 const soon = f => { if (Q.goal) Q.next.push(f); else if (Q.info) f(); };
-async function openNext(c) {
-  if (!(await canLeave()) || Q.goal !== c || !Q.tab) return;
+async function openNext(c, playing) {
+  if (!(await canLeave()) || Q.goal !== c || !Q.tab) return false;
   const open = findTab(c.path);
   if (open) { activate(open); return; }
   const tab = Q.tab;
   await flushSave();
-  if (Q.goal !== c || Q.tab !== tab) return; // another step came after this one, or the editor closed
+  if (Q.goal !== c || Q.tab !== tab) return false; // another step came after this one, or the editor closed
   unload();
-  tab.clip = c; tab.st = null; tab.peaks = null; tab.strip = null;
+  JN.keep(tab);
+  Object.assign(tab, { clip: c, st: null, peaks: null, strip: null }, JN.keptFor(c.path));
   if (L.opened && !L.opened.has(c.path)) { L.opened.add(c.path); updateCardEdit(c); }
   await load(tab);
-  navCommit();
+  if (!playing) navCommit();
 }
 
 // Del in Trim: the clip goes and the next one opens (the one before it at the end of the list)
@@ -434,6 +462,7 @@ function setLevel(level, quiet) {
   sideMode();
   if (!edit) $('qt').classList.remove('fxsel');
   FX.setOn(edit);
+  if (!quiet) { JN.solo(); JN.render(); }
   if (!quiet) { renderClipList(); fitPicture(); if (!edit) requestAnimationFrame(() => { layoutLane(); }); }
   showEditBtn(); showSaveState();
 }
@@ -600,6 +629,7 @@ function layoutList() {
     el.classList.toggle('on', i === VL.on);
     listBox.append(el);
     VL.els.set(i, el);
+    JN.mark(el);
     loadThumb(el); // from the cache once the picture has been made
   }
 }
@@ -612,7 +642,7 @@ function listCard(c) {
   thumbObs.unobserve(el);
   el.classList.add('lc');
   el.title = clipTitle(c);
-  const go = e => { if (e) e.stopPropagation(); goClip(el._clip); };
+  const go = e => { if (e) e.stopPropagation(); if (JN.adding()) JN.pick(el._clip); else goClip(el._clip); };
   el.onclick = e => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; go(e); };
   el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.stopImmediatePropagation(); go(e); } }, true);
   return el;
@@ -868,10 +898,13 @@ function frame() {
   if (!Q.visible && !Q.playing) { Q.frameOn = false; return; }
   if (Q.playing && !Q.starting) {
     const t = clock();
-    if (t >= Q.tout - 0.005) { if (Q.loop) play(Q.tin); else { pause(); Q.t = Q.tout; } }
+    const left = Q.tout > t ? FX.map().toOut(Q.tout) - FX.map().toOut(t) : 0;
+    if (JN.tick(left)) Q.t = Q.tout;
+    else if (t >= Q.tout - 0.005) { if (Q.loop) play(Q.tin); else { pause(); Q.t = Q.tout; } }
     else Q.t = Math.max(Q.tin, t);
   }
   FX.frame(Q.t);
+  JN.frame();
   if (Q.playing) applyGains();
   // fades in the preview: the picture over black
   const fd = FX.fades(), m = FX.map(), oa = m.toOut(Q.tin), oz = m.toOut(Q.tout), ot = m.toOut(Q.t);
@@ -922,6 +955,7 @@ lane.addEventListener('pointerdown', e => {
   Q.wasPlaying = Q.playing;
   pause();
   Q.drag = e.target.id === 'qtgin' ? 'in' : e.target.id === 'qtgout' ? 'out' : 'seek';
+  if (Q.drag !== 'seek') JN.solo(); // trimming a joined clip: it's this one being looked at now
   dragTo(e);
 });
 lane.addEventListener('pointermove', e => { if (Q.drag) dragTo(e); });
@@ -1102,7 +1136,7 @@ function scheduleSave() { clearTimeout(Q.saveTimer); Q.saveTimer = setTimeout(fl
 function schedulePrepare(ms = 900) {
   clearTimeout(Q.prepTimer);
   Q.prepTimer = setTimeout(() => {
-    if (!Q.loaded || !Q.info || Q.drag || !editState() || FX.state() || Q.speed !== 1) return; // effects and speed take a full encode: made when asked
+    if (JN.on() || !Q.loaded || !Q.info || Q.drag || !editState() || FX.state() || Q.speed !== 1) return; // effects and speed take a full encode: made when asked
     T.qtPrepare({ path: Q.clip.path, start: Q.tin, end: Q.tout, audio: audioState() });
   }, ms);
 }
@@ -1324,13 +1358,14 @@ const working = text => {
 async function exportAs(as, dest, target) {
   if (!Q.loaded || !Q.info || Q.exporting) return;
   pause();
+  const joined = JN.on() ? JN.items() : null; // the strip's clips as one video, or this clip
   Q.exporting = dest === 'clipboard' ? 'copy' : 'export'; // (before anything is waited for: a double-click made two files)
   $('qt').classList.add('busy');
   if (!Q.saveTimer) Q.saveTimer = -1; // make sure the effects' pictures are saved
   await flushSave();
   // Copy Video is usually ready already; only show progress if it takes a moment
-  const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
-  const r = await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
+  const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Joining ${joined.length} clips...` : dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
+  const r = joined ? await T.qtJoin({ paths: joined, as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
   clearTimeout(slow);
   Q.exporting = false;
   $('qt').classList.remove('busy');
@@ -1339,6 +1374,7 @@ async function exportAs(as, dest, target) {
   if (!r.ok) { done({ title: "Couldn't " + (dest === 'clipboard' ? 'copy it' : 'export it'), detail: r.error, cls: 'err', ms: 15000 }); return; }
   if (r.cancelled) { status(dest === 'clipboard' ? 'Stopped. Nothing was copied.' : 'Export stopped.', '', 5000); return; }
   const file = r.out.split(/[\\/]/).pop();
+  if (joined) JN.made();
   if (dest === 'clipboard') {
     done({ title: as === 'audio' ? 'Audio copied' : 'Copied', detail: `${file}  ·  ${fmtSize(r.size)}`,
       warn: r.size > discordBytes() && as !== 'audio' ? `Over ${discordSize()}: ${discordTier()[2]}.${target ? '' : ` Try Copy under ${discordSize()}.`}` : 'Paste into Discord with Ctrl+V.', ms: 9000 });
@@ -1426,8 +1462,7 @@ $('qtsavemenu').onclick = e => {
     { icon: 'export', text: 'Export As...', run: () => exportAs('video', 'saveas') },
     { icon: 'export', text: `Export under ${discordSize()} (Discord)`, run: () => exportAs('video', 'save', discordBytes()) },
     { icon: 'music', text: 'Export Audio As...', run: () => exportAs('audio', 'saveas') },
-    '-',
-    replaceItem(),
+    ...(JN.on() ? [] : ['-', replaceItem()]),
   ]);
 };
 $('qtcopymenu').onclick = e => {
@@ -1451,7 +1486,7 @@ $('qtmore').onclick = e => {
     '-',
     { icon: 'edit', text: 'Rename', run: editTitle },
     { icon: 'star', text: favNow() ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([libClip()], !favNow()) },
-    replaceItem(),
+    ...(JN.on() ? [] : [replaceItem()]),
   ], true);
   markMenu('qtmore');
 };
@@ -1500,6 +1535,7 @@ function onKey(e) {
     if ($('gpicker')) { closeGamePicker(); return; }
     if ($('qthelpbox')) { closeHelp(); return; }
     if (Q.exporting) { T.cancel(); return; }
+    if (JN.stopAdding()) return;
     FX.onKey(e, 'escape'); // deselects / ends a tool; Esc never leaves the editor
     return;
   }

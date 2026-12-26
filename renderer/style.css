@@ -1317,3 +1317,51 @@ button.sp-row:hover{background:var(--panel2)}
 .sp-say span{color:var(--mute);font-size:13px}
 .sp-foot .mbtn{flex:none;padding:0 18px}
 .sp-foot .mbtn:disabled{opacity:.45;cursor:default}
+
+/* ---------- joining clips ---------- */
+/* Home: with two or more clips ticked, the ticks show the order */
+.clip.sel .cchk[data-n]::after{content:attr(data-n);font-size:12px;font-weight:700;line-height:1}
+.clip.sel .cchk[data-n] .ico{display:none}
+/* Trim: the strip above the timeline (join.mjs) */
+.qj{display:flex;align-items:center;gap:12px;padding:9px 12px;border-bottom:1px solid var(--qt-line);background:#0c0c0e}
+.qj[hidden],.qj-foot[hidden]{display:none}
+.qj-tiles{position:relative;flex:1;min-width:0;display:flex;gap:7px;overflow-x:auto;padding:2px}
+.qj-tiles::-webkit-scrollbar{height:7px}
+.qj-tile{position:relative;flex:0 0 clamp(84px,calc((100% - 7px*(var(--n) - 1))/var(--n)),108px);height:60px;border-radius:7px;overflow:hidden;background:#1a191c;cursor:pointer;touch-action:none;outline:none;user-select:none}
+.qj-tile img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.qj-tile::before{content:"";position:absolute;inset:0;background:linear-gradient(rgba(0,0,0,.25),transparent 40%,rgba(0,0,0,.8));z-index:1}
+.qj-tile::after{content:"";position:absolute;inset:0;border-radius:7px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);z-index:3;pointer-events:none}
+.qj-tile:hover::after{box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}
+.qj-tile.on::after,.qj-tile:focus-visible::after{box-shadow:inset 0 0 0 2px var(--acc)}
+.qj-tile.drag{z-index:5;cursor:grabbing;box-shadow:0 6px 18px rgba(0,0,0,.7)}
+.qj-tile b{position:absolute;left:5px;top:5px;z-index:2;min-width:17px;height:17px;padding:0 3px;border-radius:5px;background:rgba(10,9,12,.78);color:#fff;font-size:11px;display:grid;place-items:center}
+.qj-tile.on b{background:var(--acc)}
+.qj-name,.qj-len{position:absolute;bottom:5px;z-index:2;font-size:11.5px;color:#fff;white-space:nowrap}
+.qj-name{left:7px;right:38px;overflow:hidden;text-overflow:ellipsis;color:#d6d5d8}
+.qj-len{right:7px;font-weight:600;font-variant-numeric:tabular-nums}
+.qj-at{position:absolute;left:0;bottom:0;height:2px;width:0;background:var(--red);z-index:4}
+.qj-x{position:absolute;right:4px;top:4px;z-index:4;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:rgba(10,9,12,.85);color:#fff;display:grid;place-items:center;cursor:pointer;opacity:0;transition:opacity .12s}
+.qj-x .ico{width:11px;height:11px}
+.qj-tile:hover .qj-x,.qj-x:focus-visible{opacity:1}
+.qj.sorting .qj-x{opacity:0}
+.qj-add{flex:none;min-width:60px;height:60px;padding:0 9px;border-radius:7px;border:1px dashed #3a393e;background:none;color:var(--mute);font:inherit;font-size:12px;display:flex;align-items:center;justify-content:center;gap:5px;cursor:pointer}
+.qj-add .ico{width:13px;height:13px}
+.qj-add:hover:not(:disabled){color:#fff;border-color:#56555c}
+.qj-add.on{border-style:solid;border-color:var(--acc);color:#fff}
+.qj-add:disabled{opacity:.45;cursor:default}
+.qj-sum{flex:none;min-width:118px;display:flex;flex-direction:column;align-items:flex-start;gap:3px;font-size:13px;line-height:1.4;white-space:nowrap;font-variant-numeric:tabular-nums}
+.qj-sum b{color:var(--text);font-weight:600}
+.qj-sum div{display:flex;gap:12px}
+.qj-link{display:flex;align-items:center;gap:4px;border:0;background:none;padding:0;color:var(--mute);font:inherit;font-size:12.5px;cursor:pointer}
+.qj-link .ico{width:12px;height:12px}
+.qj-link:hover{color:#fff}
+#qt.busy .qj{pointer-events:none;opacity:.55}
+.qj-foot{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.qj-foot b{color:var(--text);font-weight:600}
+.qj-foot .over{color:#f0b232}
+/* the list beside the editor: clips in the strip show their number; while adding, a click adds */
+.clip.lc[data-join]::after{content:attr(data-join);position:absolute;right:8px;bottom:8px;z-index:3;min-width:20px;height:20px;padding:0 4px;box-sizing:border-box;border-radius:6px;background:var(--acc);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center}
+.clip.lc[data-join] .cdur{margin-right:26px}
+body.joinadd .clip.lc{cursor:copy}
+body.joinadd #qtcliplist{box-shadow:inset 0 0 0 2px var(--acc);border-radius:8px}
+@container (max-width:560px){.qj{gap:8px;padding:8px}}

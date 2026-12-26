@@ -8,6 +8,7 @@ const $ = id => document.getElementById(id);
 const S = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 const skip = (dir, n) => `<svg viewBox="0 0 24 24"><path ${S} d="${dir < 0 ? 'M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4v4h4' : 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4h-4'}"/><text x="${dir < 0 ? 12.3 : 11.7}" y="15.1" font-size="${n > 9 ? 6.6 : 7.5}" font-weight="700" text-anchor="middle" fill="currentColor" font-family="Segoe UI,sans-serif">${n}</text></svg>`;
 const ICONS = {
+  join: `<svg viewBox="0 0 24 24"><rect ${S} x="2.5" y="6.5" width="8" height="11" rx="1.8"/><rect ${S} x="13.5" y="6.5" width="8" height="11" rx="1.8"/><path ${S} d="M8 12h8"/></svg>`,
   crop: `<svg viewBox="0 0 24 24"><path ${S} d="M6 2.5V16a2 2 0 0 0 2 2h13.5M2.5 6H16a2 2 0 0 1 2 2v13.5"/></svg>`,
   speed: `<svg viewBox="0 0 24 24"><path ${S} d="M4.6 17.5a8.5 8.5 0 1 1 14.8 0"/><path ${S} d="M12 14.5l4.2-5.2"/><circle cx="12" cy="14.5" r="1.6" fill="currentColor"/></svg>`,
   zoom: `<svg viewBox="0 0 24 24"><circle ${S} cx="10.5" cy="10.5" r="6.5"/><path ${S} d="M20.5 20.5l-5.3-5.3M10.5 8v5M8 10.5h5"/></svg>`,
@@ -66,6 +67,7 @@ const ICONS = {
   chat: `<svg viewBox="0 0 24 24"><path ${S} d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-8l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/><path ${S} d="M8.5 11.25h.01M12 11.25h.01M15.5 11.25h.01"/></svg>`,
   gear: `<svg viewBox="0 0 24 24"><circle ${S} cx="12" cy="12" r="3"/><path ${S} d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   back: `<svg viewBox="0 0 24 24"><path ${S} d="M14.5 6l-6 6 6 6"/></svg>`,
+  fwd: `<svg viewBox="0 0 24 24"><path ${S} d="M9.5 6l6 6-6 6"/></svg>`,
   sideClose: `<svg viewBox="0 0 24 24"><rect ${S} x="3.5" y="4.5" width="17" height="15" rx="2"/><path ${S} d="M9 4.5v15M15.5 9.5L13 12l2.5 2.5"/></svg>`,
   sideOpen: `<svg viewBox="0 0 24 24"><rect ${S} x="3.5" y="4.5" width="17" height="15" rx="2"/><path ${S} d="M9 4.5v15M13 9.5l2.5 2.5-2.5 2.5"/></svg>`,
   library: `<svg viewBox="0 0 24 24"><path ${S} d="M5 4v16M10 4v16M14.5 4.6l4.5 15"/></svg>`,

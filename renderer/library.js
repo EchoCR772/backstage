@@ -1414,7 +1414,7 @@ function paintGrid() {
         el = card(c, wave);
         if (wave) el._waveAt = V.t0 + (V.waved++) * 45; // 45 ms apart
         V.els.set(c.path, el);
-      } else if (el._clip !== c || !el.parentNode) { refreshCard(el, c); el.classList.toggle('sel', L.sel.has(c.path)); } // (badges and names may have changed while it was away)
+      } else if (el._clip !== c || !el.parentNode) { refreshCard(el, c); el.classList.toggle('sel', L.sel.has(c.path)); numberTick(el); } // (badges and names may have changed while it was away)
       el.style.left = col * (V.cw + V_GAP) + 'px'; el.style.top = r.y + 'px'; el.style.width = V.cw + 'px'; el.style.height = V.ch + 'px';
       if (el.parentNode !== box) box.append(el);
       if (!el._thumbing) loadThumb(el);
@@ -1601,6 +1601,7 @@ function card(c, wave) {
   bottom.append(hb);
   el.append(bottom);
   refreshCard(el, c);
+  numberTick(el);
   el.onclick = e => {
     if (e.ctrlKey || e.metaKey) toggleSel(el._clip);
     else if (e.shiftKey) toggleSel(el._clip, true);
@@ -1808,6 +1809,14 @@ function updateCardEdit(c) {
 
 // ---------- selecting ----------
 const selected = () => L.list.filter(c => L.sel.has(c.path));
+// Join: the selected clips in the order they were ticked (their ticks show it), at most JOIN_MAX
+const JOIN_MAX = 50;
+const inOrder = () => { const m = new Map(selected().map(c => [c.path, c])); return [...L.sel].map(p => m.get(p)).filter(Boolean); };
+function joinClips(list) { if (list.length < 2 || list.length > JOIN_MAX) return; clearSel(); window.startJoin(list); }
+function numberTick(el) {
+  const n = L.selN && L.selN.get(el._clip.path), b = el.querySelector('.cchk');
+  if (n) b.dataset.n = n; else delete b.dataset.n;
+}
 function toggleSel(c, range) {
   const i = L.list.indexOf(c);
   if (range && L.anchor >= 0 && i >= 0) {
@@ -1822,15 +1831,20 @@ function toggleSel(c, range) {
 function selectAll() { for (const c of L.list) L.sel.add(c.path); showSel(); }
 function clearSel() { L.sel.clear(); L.anchor = -1; showSel(); }
 function showSel() {
-  for (const el of document.querySelectorAll('#libgrid .clip')) el.classList.toggle('sel', L.sel.has(el._clip.path));
   const list = selected();
+  L.selN = list.length > 1 && list.length <= JOIN_MAX ? new Map(inOrder().map((c, i) => [c.path, i + 1])) : null;
+  for (const el of document.querySelectorAll('#libgrid .clip')) { el.classList.toggle('sel', L.sel.has(el._clip.path)); numberTick(el); }
   $('libgrid').classList.toggle('selecting', list.length > 0);
   $('selbar').hidden = !list.length;
   $('libtools').hidden = !!list.length;
+  $('seljoin').hidden = list.length < 2;
+  $('seljoin').disabled = list.length > JOIN_MAX;
+  $('seljoin').title = list.length > JOIN_MAX ? `Up to ${JOIN_MAX} clips` : 'Make one video of these clips, in this order';
   if (list.length) $('seltext').textContent = `${list.length} selected  ·  ${fmtSize(list.reduce((s, c) => s + c.size, 0))}`;
 }
 $('selall').onclick = selectAll;
 $('selcopy').onclick = () => copyClips(selected());
+$('seljoin').onclick = () => joinClips(inOrder());
 $('seldel').onclick = () => trashClips(selected());
 $('selclear').onclick = clearSel;
 
@@ -2244,6 +2258,7 @@ function showMenu(x, y, c, el) {
     openMenu(x, y, [
       { icon: 'copy', text: `Copy ${many.length} Videos`, run: () => copyClips(many) },
       ...(many.some(x => madeSize(x) > discordBytes()) ? [{ icon: 'copy', text: `Copy each under ${discordSize()} (Discord)`, run: () => fitClips(many) }] : []),
+      { icon: 'join', text: `Join ${many.length} Clips`, run: () => joinClips(inOrder()), disabled: many.length > JOIN_MAX },
       many.some(x => !x.fav) ? { icon: 'star', text: `Add ${many.length} to Favorites`, run: () => setFav(many, true) }
         : { icon: 'star', text: `Remove ${many.length} from Favorites`, run: () => setFav(many, false) },
       '-',
@@ -2251,6 +2266,10 @@ function showMenu(x, y, c, el) {
     ], false, '', el);
     return;
   }
+  // in the editor: another clip can be put after the open one, or in and out of the strip
+  const jn = window.qtJoin, ed = el && el.classList.contains('lc') && !document.body.classList.contains('editlevel') && window.qtActiveClip();
+  const join = !ed ? [] : jn.shown() ? [jn.has(c.path) ? { icon: 'x', text: 'Take Out of Join', run: () => jn.take(c) } : { icon: 'join', text: 'Add to Join', run: () => jn.put(c), disabled: jn.count() >= JOIN_MAX }]
+    : samePathR(ed.path, c.path) ? [] : [{ icon: 'join', text: 'Join to the Open Clip', run: () => jn.start([ed, c]) }];
   openMenu(x, y, [
     { icon: 'copy', text: 'Copy Video', run: () => copyClips([c]) },
     ...(madeSize(c) > discordBytes() ? [{ icon: 'copy', text: `Copy under ${discordSize()} (Discord)`, run: () => fitClips([c]) }] : []),
@@ -2258,6 +2277,7 @@ function showMenu(x, y, c, el) {
     { icon: 'scissors', text: 'Edit', run: () => openClip(c, el) },
     { icon: 'edit', text: 'Rename', run: () => renameClip(c) },
     { icon: 'star', text: c.fav ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([c], !c.fav) },
+    ...join,
     '-',
     { icon: 'folder', text: 'Show in Folder', run: () => T.libAction('reveal', c.path) },
     '-',
@@ -2435,7 +2455,8 @@ function clipMoved({ from, to, name, url }) {
   if (L.deleting) L.deleting.forEach(move);
   if (window.qtClipMoved) window.qtClipMoved(from, to, move);
   if (L.thumbs.has(from)) { L.thumbs.set(to, L.thumbs.get(from)); L.thumbs.delete(from); }
-  for (const set of [L.sel, L.opened]) if (set.has(from)) { set.delete(from); set.add(to); }
+  if (L.sel.has(from)) L.sel = new Set([...L.sel].map(p => (p === from ? to : p))); // (keeps the order they were ticked in)
+  if (L.opened.has(from)) { L.opened.delete(from); L.opened.add(to); }
   if (V.els.has(from)) { if (preview.el === V.els.get(from)) stopPreview(); V.els.get(from).remove(); V.els.delete(from); }
   if (L.data) renderGrid(false, true);
 }

@@ -47,6 +47,7 @@
           <span id="seltext"></span>
           <button class="btn sm ghost" id="selall">Select all</button>
           <button class="btn sm ghost" id="selcopy"><span class="ico" data-ico="copy"></span>Copy</button>
+          <button class="btn sm ghost" id="seljoin" hidden><span class="ico" data-ico="join"></span>Join</button>
           <button class="btn sm ghost danger" id="seldel"><span class="ico" data-ico="trash"></span>Delete</button>
           <button class="ibtn sm" id="selclear" title="Clear selection (Esc)"><span class="ico" data-ico="x"></span></button>
         </div>
@@ -115,6 +116,7 @@
           </div>
         </div></div>
       <div class="qt-tl" id="qttl">
+        <div class="qj" id="qtjoin" hidden></div>
         <div class="qt-bar">
           <div class="qt-time"><b id="qtcur">0:00.00</b> / <span id="qttot">0:00.00</span><span class="qt-frame" id="qtframe"></span></div>
           <div class="qt-transport">
@@ -177,6 +179,7 @@
       <div class="qt-foot">
         <div class="qt-status" id="qtstatus"></div>
         <progress id="qtbar" max="1" value="0" hidden></progress>
+        <div class="qj-foot" id="qtjoinfoot" hidden><b id="qtjointext"></b><span id="qtjoinsize"></span></div>
         <div class="qt-split primary">
           <button class="btn primary" id="qtcopy" title="Copy Video (Ctrl+C)"><span class="ico" data-ico="copy"></span>Copy Video</button><button class="btn primary" id="qtcopymenu" title="Copy options"><span class="ico chev" data-ico="chev"></span></button>
         </div>
