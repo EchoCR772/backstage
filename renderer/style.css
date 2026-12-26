@@ -1038,7 +1038,7 @@ button:focus-visible,.clip:focus-visible{outline:2px solid var(--acc);outline-of
 .gsx .ico{width:14px;height:14px}
 /* open sidebar: a search box like the home page's (the clear button shows once there's text); the rail: just the button */
 #libside:not(.collapsed) .gbar-ico{display:none}
-#gsearch:has(input:not(:placeholder-shown)) .gsx{display:inline-flex}
+.search:has(input:not(:placeholder-shown)) .gsx{display:inline-flex}
 .gsort{margin-left:auto;flex:none;background:transparent;color:var(--mute);padding:6px 8px}
 .gsort:hover,.gsort.open{background:#1a191c;color:#fff}
 .gsort .ico{width:16px;height:16px}

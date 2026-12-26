@@ -2277,6 +2277,13 @@ $('libsearch').addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { L.q = $('libsearch').value; if (L.data) renderGrid(true); }, 120);
 });
+$('libsearchx').addEventListener('pointerdown', e => e.preventDefault()); // keeps the box focused
+$('libsearchx').onclick = e => {
+  e.preventDefault();
+  clearTimeout(searchTimer);
+  $('libsearch').value = L.q = ''; $('libsearch').focus();
+  if (L.data) renderGrid(true);
+};
 // sort menu: a button like Discord's "Recent" that opens a small menu with a check on the current choice
 const SORTS = [['new', 'Newest'], ['old', 'Oldest'], ['long', 'Longest'], ['big', 'Largest']];
 $('libsort').onclick = e => {
