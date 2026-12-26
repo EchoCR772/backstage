@@ -196,6 +196,14 @@ const lineOf = f => (String(spawnSync(FF, ['-hide_banner', '-i', f]).stderr).mat
     r = await exp('even', { start: 1, end: 2.5, dest: 'saveas' });
     check(r.ok && path.basename(r.out) === 'clip v1.5.mp4', 'Export as "clip v1.5" makes clip v1.5.mp4', r.ok ? r.out : err(r));
 
+    // Replace original keeps the original quality even over the Discord limit; copies don't change
+    fs.copyFileSync(clip('heavy'), clip('heavy2'));
+    await w.evaluate(async () => { L.dirty = true; await loadLibrary(); });
+    r = await w.evaluate(p => T.qtReplace({ path: p, start: 1.2, end: 7.4 }), clip('heavy2'));
+    check(r.ok && r.smart && r.size > 20 * 1048576, 'replacing an uneven clip with a trim over the Discord limit keeps its quality', r.ok ? [r.smart, r.size] : err(r));
+    r = await exp('heavy', { start: 1.2, end: 7.4, dest: 'save' });
+    check(r.ok && !r.smart, 'while a copy of the same trim is still encoded', r.ok ? [r.smart, r.size] : err(r));
+
     // Replace original
     const before = fs.readFileSync(clip('damaged'));
     r = await w.evaluate(p => T.qtReplace({ path: p, start: 0.5, end: 7.5 }), clip('damaged'));

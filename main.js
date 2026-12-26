@@ -972,7 +972,7 @@ async function makeFrom({ src, info, start, length, audioOnly, list, out, progre
     try {
       const r = await smartcut.cut({ src, info, start, end, p, out, work, run, headArgs: enc.args(sourceKbps(info)), audio: a, progress: x => progress && progress(x), avIn: av1In(info.codec), extra: mark });
       if (r.cancelled || job.cancelled) return { ok: false, cancelled: true, err: [] };
-      if (r.ok && await looksRight(out, length, p.head, p.uneven)) return { ...r, smart: true };
+      if (r.ok && await looksRight(out, length, p.head, p.uneven, keepTracks)) return { ...r, smart: true };
     } finally { fs.rm(work, { recursive: true, force: true }, () => {}); }
     fs.rmSync(out, { force: true }); // something was off: make it the normal way
   }
@@ -1017,7 +1017,9 @@ function muxAudio({ src, start, length, info, list }) {
   return { inputs, maps: m.slice(0, 2).concat(m.slice(2)), args: ['-c:a', 'aac', '-b:a', '192k'] };
 }
 // quick check of a smart cut: the right length, and the joins decode cleanly
-async function looksRight(file, length, head, uneven) {
+// anySize: for Replace original, which keeps the original quality however big that is
+async function looksRight(file, length, head, uneven, anySize) {
+  const max = anySize ? Infinity : discordLimit() * 1048576;
   const clean = extra => new Promise(resolve => {
     execFile(FFMPEG, ['-v', 'error', '-t', String(Math.min(length, head + 1.5)), '-i', file, '-map', '0:v:0', ...extra, '-f', 'null', '-'],
       { windowsHide: true, timeout: 15000 }, (err, _o, stderr) => resolve(!err && !String(stderr || '').trim()));
@@ -1026,12 +1028,12 @@ async function looksRight(file, length, head, uneven) {
     const i = await ffInfo(file);
     if (!i.video || Math.abs(i.duration - length) > 0.25) return false;
     // (uneven frame times, from the plan: the check below doesn't always notice them, so the size counts here too)
-    if (uneven && fs.statSync(file).size > discordLimit() * 1048576) return false;
+    if (uneven && fs.statSync(file).size > max) return false;
     if (await clean([])) return true;
     // Clips with uneven frame times (Discord's) always get a complaint about those times from the check
     // above. Look again with the times left as they are: then only real damage counts. A cut at the
-    // original quality is bigger than an encode though, so one that wouldn't fit in Discord is still encoded.
-    if (fs.statSync(file).size > discordLimit() * 1048576) return false;
+    // original quality is bigger than an encode though, so a copy that wouldn't fit in Discord is still encoded.
+    if (fs.statSync(file).size > max) return false;
     return await clean(['-fps_mode', 'passthrough', '-enc_time_base', 'demux']);
   } catch (e) { return false; }
 }
