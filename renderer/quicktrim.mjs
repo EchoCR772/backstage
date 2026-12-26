@@ -34,6 +34,7 @@ const FX = createFx({
   // V1's edges move the trim: the picture follows the edge while it's dragged
   trimMove: t => { Q.t = t; if (Q.player) Q.player.show(t); },
   trimDone: which => { Q.t = which === 'in' ? Q.tin : Math.max(Q.tin, Q.tout - 1 / Q.fps); seekTo(Q.t); drawWave(); scheduleSave(); },
+  trimmed: () => drawWave(), // a part cut out at an end
   listenVolume: () => (listenMute ? 0 : listenVol),
   panelChanged: () => window.qtSideChanged(), // a sidebar tab folded the panel away or opened it
   silentOpen: () => !!Q.silentOpen, // the side panel's silent tracks are unfolded
@@ -884,8 +885,13 @@ $('fsplay').onclick = toggle;
 // (nor does Edit's playhead with several clips: the next one starts there)
 const roam = () => !Q.playing && !Q.wasPlaying && !FS.on && !(Q.level === 'edit' && FX.stitch());
 const inReach = t => (roam() ? qclamp(t, 0, Q.dur) : qclamp(t, Q.tin, Q.tout));
+// Edit's timeline doesn't have what's cut out: a step into it lands on its other side (in Trim it can be looked at)
+function pastCut(t) {
+  const g = Q.level === 'edit' && FX.map().gaps.find(x => t >= x.c0 && t < x.c1 - 1e-6);
+  return !g ? t : Q.t > g.c0 && t < Q.t ? Math.max(Q.tin, g.c0 - 0.5 / Q.fps) : g.c1;
+}
 function seekTo(t) {
-  Q.t = inReach(t);
+  Q.t = pastCut(inReach(t));
   if (Q.playing) { play(Q.t); return; }
   if (Q.player) Q.player.show(Q.t);
   if (Q.session) Q.session.seek(Q.t);
@@ -1015,6 +1021,7 @@ function frame() {
   }
   FX.frame(Q.t);
   JN.frame();
+  if (Q.level === 'trim') drawCuts();
   if (Q.playing) applyGains();
   // fades in the preview: the picture over black
   const fd = FX.fades(), m = FX.map(), oa = m.toOut(Q.tin), oz = m.toOut(Q.tout), ot = m.toOut(Q.t);
@@ -1047,7 +1054,7 @@ function frame() {
   if (document.activeElement !== $('qtin')) $('qtin').value = fmt(Q.tin);
   if (document.activeElement !== $('qtout')) $('qtout').value = fmt(Q.tout);
   showLast();
-  $('qtreset').disabled = !(Q.tin > 0.01 || Q.tout < Q.dur - 0.01);
+  $('qtreset').disabled = !(Q.tin > 0.01 || Q.tout < Q.dur - 0.01 || m.gaps.length);
   requestAnimationFrame(frame);
 }
 
@@ -1058,6 +1065,7 @@ function dragTo(e) {
   const t = xToT(e);
   if (Q.drag === 'in') { Q.tin = qclamp(t, 0, Q.tout - 0.1); Q.t = Q.tin; if (Q.player) Q.player.show(Q.tin); drawWave(); }
   else if (Q.drag === 'out') { Q.tout = qclamp(t, Q.tin + 0.1, Q.dur); Q.t = Q.tout; if (Q.player) Q.player.show(Q.tout); drawWave(); }
+  else if (Q.drag.cut) cutMove(Q.drag, t);
   else { Q.t = inReach(t); if (Q.player) Q.player.show(Q.t); }
 }
 lane.addEventListener('pointerdown', e => {
@@ -1065,7 +1073,10 @@ lane.addEventListener('pointerdown', e => {
   lane.setPointerCapture(e.pointerId);
   Q.wasPlaying = Q.playing;
   pause();
-  Q.drag = e.target.id === 'qtgin' ? 'in' : e.target.id === 'qtgout' ? 'out' : 'seek';
+  const band = e.target.closest('.qt-cut');
+  if (e.target.closest('.qt-cutx')) { FX.putBack(band.dataset.id); if (Q.wasPlaying) play(); Q.wasPlaying = false; return; }
+  pickCut(band && band.dataset.id);
+  Q.drag = e.target.id === 'qtgin' ? 'in' : e.target.id === 'qtgout' ? 'out' : e.target.dataset.cg ? { cut: band.dataset.id, g: e.target.dataset.cg } : 'seek';
   if (Q.drag !== 'seek') JN.solo(); // trimming a joined clip: it's this one being looked at now
   dragTo(e);
 });
@@ -1074,12 +1085,92 @@ function endDrag() {
   if (!Q.drag) return;
   const d = Q.drag;
   Q.drag = null;
+  if (d.cut) { cutDone(d); return; }
   if (d === 'in' || d === 'out') { Q.t = d === 'in' ? Q.tin : Q.t; scheduleSave(); }
   if (Q.session && !Q.wasPlaying) Q.session.seek(Q.t);
   if (Q.wasPlaying) play(d === 'out' ? Math.max(Q.tin, Q.tout - 2) : d === 'in' ? Q.tin : Q.t);
   Q.wasPlaying = false;
 }
 for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) lane.addEventListener(ev, endDrag);
+
+// ---------- parts that are cut out (the scissors, X) ----------
+// A striped part of the timeline that isn't in the video: its ends drag, its x (or Del, or a right-click) puts it back.
+const cutsEl = $('qtcuts');
+let cutSel = null; // the one Del puts back
+const cutBands = new Map();
+function pickCut(id) { cutSel = id || null; for (const [k, el] of cutBands) el.classList.toggle('sel', k === cutSel); }
+function drawCuts() {
+  const list = FX.cutList().filter(l => l.end > l.start + 0.01);
+  for (const [id, el] of cutBands) if (!list.some(l => l.id === id)) { el.remove(); cutBands.delete(id); if (cutSel === id) cutSel = null; }
+  for (const l of list) {
+    let el = cutBands.get(l.id);
+    if (!el) {
+      el = h('div', 'qt-cut' + (l.id === cutSel ? ' sel' : ''));
+      el.dataset.id = l.id;
+      const a = h('div', 'qt-cutg s'), z = h('div', 'qt-cutg e'), x = h('button', 'qt-cutx');
+      a.dataset.cg = 's'; z.dataset.cg = 'e';
+      x.title = 'Put back'; x.append(icoSpan('x'));
+      el.append(a, h('span', 'qt-cutl'), x, z);
+      cutBands.set(l.id, el); cutsEl.append(el);
+    }
+    const w = (l.end - l.start) / Q.dur * cutsEl.clientWidth, key = l.start + ':' + l.end + ':' + w;
+    if (el._key === key) continue;
+    el._key = key;
+    el.style.left = qpct(l.start) + '%'; el.style.width = qpct(l.end - l.start) + '%';
+    el.classList.toggle('slim', w < 46);
+    el.querySelector('.qt-cutl').textContent = w > 86 ? `-${l.end - l.start < 60 ? (l.end - l.start).toFixed(1) + ' s' : fmtLen(l.end - l.start)}` : '';
+  }
+}
+function cutPart() {
+  if (!Q.info || Q.exporting || Q.level !== 'trim') return;
+  const len = Q.tout - Q.tin;
+  if (len < 0.5) { status('The trim is too short to cut something out of it.', null, 4000); return; }
+  const at = now(), L0 = Math.max(0.2, Math.min(len / 5, 10));
+  pause();
+  JN.solo();
+  // from the playhead on; with it at an end (as when the clip has just opened) in the middle
+  let a = at > Q.tin + 0.1 && at < Q.tout - 0.2 ? at : Q.tin + (len - L0) / 2, b = Math.min(a + L0, Q.tout - 0.1);
+  const taken = FX.cutList().filter(l => l.end > l.start + 0.01), on = taken.find(l => a >= l.start - 0.05 && a < l.end + 0.05);
+  if (on) { a = on.end + 0.1; b = Math.min(a + L0, Q.tout - 0.1); }
+  for (const l of taken) if (l.start > a) b = Math.min(b, l.start - 0.1);
+  if (b - a < 0.1) { status("There's no room for another one there.", null, 4000); return; }
+  const l = FX.cutOut(a, b);
+  if (!l) return;
+  cutSel = l.id;
+  seekTo(l.start);
+  drawWave();
+}
+function cutMove(d, t) {
+  const l = FX.cutList().find(x => x.id === d.cut);
+  if (!l) return;
+  // up to its neighbours and the trim's ends
+  const rest = FX.cutList().filter(x => x !== l && x.end > x.start + 0.01);
+  if (d.g === 's') t = qclamp(t, Math.max(Q.tin, ...rest.filter(x => x.end <= l.start).map(x => x.end)), l.end - 0.05);
+  else t = qclamp(t, l.start + 0.05, Math.min(Q.tout, ...rest.filter(x => x.start >= l.end).map(x => x.start)));
+  if (d.g === 's') FX.setCut(l.id, t, l.end); else FX.setCut(l.id, l.start, t);
+  Q.t = t;
+  if (Q.player) Q.player.show(t);
+  drawWave();
+}
+function cutDone(d) {
+  const l = FX.cutList().find(x => x.id === d.cut);
+  if (!l) return;
+  const on = Q.wasPlaying;
+  Q.wasPlaying = false;
+  const now = FX.cutOut(l.start, l.end); // (next to another one they become one; at an end it's the trim that moves)
+  cutSel = now && now.id;
+  drawWave();
+  // it plays on from just before, so the join is heard
+  if (on) play(Math.max(Q.tin, now ? now.start - 1 : Q.tin)); else seekTo(now ? (d.g === 's' ? now.start : now.end) : Q.t);
+}
+$('qtcut').onclick = cutPart;
+lane.addEventListener('contextmenu', e => {
+  const band = e.target.closest('.qt-cut');
+  if (!band || Q.exporting) return;
+  e.preventDefault();
+  pickCut(band.dataset.id);
+  openMenu(e.clientX, e.clientY, [{ text: 'Put Back', hint: 'Del', run: () => FX.putBack(band.dataset.id) }]);
+});
 
 function layoutLane() { buildQtRuler(); drawWave(); }
 // when the editor changes size the ruler and waveform follow right away, the pictures (which take
@@ -1130,12 +1221,12 @@ function drawWave() {
   const g = c.getContext('2d');
   g.clearRect(0, 0, c.width, c.height);
   if (!Q.peaks || !w) return;
-  const n = Q.peaks.length, bw = w / n;
+  const n = Q.peaks.length, bw = w / n, gaps = FX.map().gaps;
   for (let i = 0; i < n; i++) {
     const t = (i + 0.5) / n * Q.dur;
     const v = Math.max(0.04, Q.peaks[i]);
     const bh = v * (hh - 2);
-    g.fillStyle = t >= Q.tin && t <= Q.tout ? '#b5b6bc' : '#4a4950';
+    g.fillStyle = t >= Q.tin && t <= Q.tout && !gaps.some(x => t >= x.c0 && t < x.c1) ? '#b5b6bc' : '#4a4950';
     g.fillRect(Math.round(i * bw * dpr), Math.round((hh - bh) / 2 * dpr), Math.max(1, Math.round((bw - 1) * dpr)), Math.max(1, Math.round(bh * dpr)));
   }
 }
@@ -1170,7 +1261,7 @@ function setOut(t) { Q.tout = qclamp(t, Q.tin + 0.1, Q.dur); if (Q.t > Q.tout) s
 // the playhead past the other end: that end makes room (the end of the clip, or its start)
 function markIn(t) { if (t > Q.tout - 0.1) Q.tout = Q.dur; setIn(t); }
 function markOut(t) { if (t < Q.tin + 0.1) Q.tin = 0; setOut(t); }
-$('qtreset').onclick = () => { Q.tin = 0; Q.tout = Q.dur; seekTo(0); drawWave(); scheduleSave(); };
+$('qtreset').onclick = () => { Q.tin = 0; Q.tout = Q.dur; FX.clearCuts(); seekTo(0); drawWave(); scheduleSave(); };
 // keep the last seconds of the clip (what a replay is saved for), 0 = the whole clip: a row under Speed and
 // the keys 1-4 and 0
 const LAST = [5, 10, 15, 30];
@@ -1624,7 +1715,7 @@ const favNow = () => !!libClip().fav;
 
 // ---------- shortcuts ----------
 const KEYS = () => [['↑  ↓', 'Previous / next clip'], ['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead (paused, it can leave the trim)'],
-  ['1  2  3  4', `Trim: keep the last ${LAST.join(', ').replace(/, (\d+)$/, ' or $1')} seconds`], ['0', 'Trim: the whole clip'], ['Del', 'Trim: delete the clip'],
+  ['1  2  3  4', `Trim: keep the last ${LAST.join(', ').replace(/, (\d+)$/, ' or $1')} seconds`], ['0', 'Trim: the whole clip'], ['X', 'Trim: cut out a part'], ['Del', 'Trim: delete the clip'],
   ['E', 'Edit / back to Trim'], ['T G S A', 'Edit: text, picture, shape, add audio'], ['V  C', 'Edit: select / razor (cut)'], ['Del', 'Edit: delete the selected effect'], ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], [',  .', 'One frame back / forward'], ['←  →', 'One frame (Shift = 1 second)'],
   ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Jump to start / end of the trim'], ['Shift+,  .', 'Watch slower / faster (the clip stays as it is)'], ['F', 'Full screen (Esc leaves)'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
   ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
@@ -1666,6 +1757,7 @@ function onKey(e) {
     if ($('qthelpbox')) { closeHelp(); return; }
     if (Q.exporting) { T.cancel(); return; }
     if (JN.stopAdding()) return;
+    if (cutSel && Q.level === 'trim') { pickCut(null); return; }
     FX.onKey(e, 'escape'); // deselects / ends a tool; Esc never leaves the editor
     return;
   }
@@ -1684,6 +1776,8 @@ function onKey(e) {
   if (ctrl || e.altKey) return;
   // up and down: the next clip in the list; held down, one after another as fast as they open
   if (k === 'arrowdown' || k === 'arrowup') { e.preventDefault(); if (!(e.repeat && Q.goal)) step(k === 'arrowdown' ? 1 : -1); return; }
+  // (a part that's cut out was just made or clicked: that's what goes, not the clip)
+  if (Q.level === 'trim' && (k === 'delete' || k === 'backspace') && cutSel) { e.preventDefault(); if (!Q.exporting) FX.putBack(cutSel); return; }
   if (Q.level === 'trim' && k === 'delete') { e.preventDefault(); if (!e.repeat && !Q.goal) deleteOpen(); return; }
   if (Q.exporting) return; // (the two above ask about it first)
   if (Q.level === 'trim' && /^[0-4]$/.test(k) && !e.shiftKey) { e.preventDefault(); if (e.repeat) return; soon(() => { if (Q.level === 'trim') keep(k); }); return; }
@@ -1694,6 +1788,7 @@ function onKey(e) {
   const frameStep = 1 / Q.fps;
   let handled = true;
   if (k === ' ') toggle();
+  else if (k === 'x' && Q.level === 'trim') cutPart();
   else if (k === 'i') markIn(now());
   else if (k === 'o') markOut(now());
   else if (k === 'arrowleft') { pause(); stepBy(-(e.shiftKey ? 1 : frameStep)); }

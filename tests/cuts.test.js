@@ -30,11 +30,13 @@ function level(f, t) {
     check(keys.length === 2, 'the clip has two sound rows', keys);
     const [k1, k2] = keys;
 
-    // the video row can't be cut yet: a hint, nothing changes
+    // the razor on the video row cuts the clip (cutout.test.js), not its sound rows
     await w.keyboard.press('c'); await w.waitForTimeout(100);
     const v1 = await w.$eval('#qttracks .trow.v1 .trk-l', e => { const r = e.getBoundingClientRect(); return { x: r.left, y: r.top + r.height / 2, w: r.width }; });
     await w.mouse.click(await xAt(3, v1), v1.y); await w.waitForTimeout(300);
-    check(/can't be cut yet/.test(await w.$eval('#qtstatus', e => e.textContent)) && Object.keys(await cuts()).length === 0, 'razor on the video explains instead of doing nothing', await w.$eval('#qtstatus', e => e.textContent));
+    check(await w.$$eval('.trk-cut', e => e.length) === 1 && Object.keys(await cuts()).length === 0, 'the razor on the video cuts that, not the sound rows');
+    await w.keyboard.press('Control+z'); await w.waitForTimeout(400);
+    check(await w.$$eval('.trk-cut', e => e.length) === 0, 'Undo');
 
     // razor on A1: just that row splits in two
     let l1 = await lane(k1);

@@ -36,9 +36,9 @@ const r4 = v => Math.round(v * 10000) / 10000;
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
 
-export const COLORS = { speed: '#2dd4bf', zoom: '#f0b232', text: '#7c8cff', image: '#3dbb6e', shape: '#b5d84b', blur: '#2fb4ff', draw: '#ff8f45', sound: '#a970ff' };
-const NAMES = { speed: 'Speed', zoom: 'Zoom', text: 'Text', image: 'Picture', shape: 'Shape', blur: 'Blur', draw: 'Drawing', sound: 'Audio' };
-const ICON = { speed: 'speed', zoom: 'zoom', text: 'text', image: 'image', shape: 'shape', blur: 'blur', draw: 'draw', sound: 'music' };
+export const COLORS = { cut: '#c9c8d0', speed: '#2dd4bf', zoom: '#f0b232', text: '#7c8cff', image: '#3dbb6e', shape: '#b5d84b', blur: '#2fb4ff', draw: '#ff8f45', sound: '#a970ff' };
+const NAMES = { cut: 'Cut', speed: 'Speed', zoom: 'Zoom', text: 'Text', image: 'Picture', shape: 'Shape', blur: 'Blur', draw: 'Drawing', sound: 'Audio' };
+const ICON = { cut: 'scissors', speed: 'speed', zoom: 'zoom', text: 'text', image: 'image', shape: 'shape', blur: 'blur', draw: 'draw', sound: 'music' };
 const OVER = new Set(['text', 'image', 'shape', 'draw']);
 const SWATCHES = ['#ffffff', '#000000', '#f23f43', '#f0b232', '#23a55a', '#00a8fc', '#5865f2', '#eb459e'];
 // crop shapes: [value, label]; 'orig' = the clip's own shape (for resizing without changing it)
@@ -190,7 +190,7 @@ function boxOf(l, aspect) {
   return { x: 0, y: 0, w: 1, h: 1 };
 }
 const inBox = (p, b, pad = 0) => p.x >= b.x - pad && p.x <= b.x + b.w + pad && p.y >= b.y - pad && p.y <= b.y + b.h + pad;
-const labelOf = l => (l.type === 'speed' ? `${l.rate}×${l.mute ? ', muted' : ''}` : l.type === 'text' ? (String(l.text || '').split('\n')[0] || 'Text') : l.type === 'image' ? l.name || 'Picture'
+const labelOf = l => (l.type === 'cut' ? '' : l.type === 'speed' ? `${l.rate}×${l.mute ? ', muted' : ''}` : l.type === 'text' ? (String(l.text || '').split('\n')[0] || 'Text') : l.type === 'image' ? l.name || 'Picture'
   : l.type === 'shape' ? (SHAPES.find(s => s[0] === l.shape) || [0, 'Shape'])[1] : l.name || NAMES[l.type]);
 
 export function createFx(ctx) {
@@ -224,11 +224,11 @@ export function createFx(ctx) {
   // zooms live on V1 (the clip), the other layers on the layer tracks
   // a piece's kind is its row ('p:<row key>'): pieces only move along their own row
   // speed parts live on V1 too (their own band, under the zooms)
-  const kindOf = x => (isPiece(x) ? 'p:' + x.ckey : isSound(x) ? 'a' : x.type === 'zoom' ? 'z' : x.type === 'speed' ? 'sp' : 'v');
+  const kindOf = x => (isPiece(x) ? 'p:' + x.ckey : isSound(x) ? 'a' : x.type === 'zoom' ? 'z' : x.type === 'speed' ? 'sp' : x.type === 'cut' ? 'ct' : 'v');
   const onV1 = l => l.type === 'zoom' || TimeMap.TYPES.includes(l.type);
   const pool = kind => (kind.startsWith('p:') ? (cutOf(kind.slice(2)) || { pieces: [] }).pieces
     : kind === 'a' ? F.fx.sounds : kind === 'z' ? F.fx.layers.filter(l => l.type === 'zoom')
-      : kind === 'sp' ? F.fx.layers.filter(l => l.type === 'speed') : F.fx.layers.filter(l => !onV1(l)));
+      : kind === 'sp' ? F.fx.layers.filter(l => l.type === 'speed') : kind === 'ct' ? cutList() : F.fx.layers.filter(l => !onV1(l)));
   const vHidden = l => !!l.hidden || (!onV1(l) && !!(F.fx.vtracks[l.track || 0] && F.fx.vtracks[l.track || 0].hidden));
 
   // ---------- the timeline's own time ----------
@@ -269,10 +269,55 @@ export function createFx(ctx) {
   const toTl = (x, t) => (clipKind(x) ? M().toOut(t) : t);
   const nowIn = x => (clipKind(x) ? Q.t : M().toOut(Q.t));
   const seekOwn = (x, t) => (clipKind(x) ? ctx.seekTo(t) : seekAt(t));
-  const ownTime = kind => kind === 'z' || kind === 'sp' || kind.startsWith('p:');
+  const ownTime = kind => ['z', 'sp', 'ct'].includes(kind) || kind.startsWith('p:');
   const limit = kind => (ownTime(kind) ? Q.dur : F.st ? F.st.total - F.st.off : M().outDur);
   const lowest = kind => (F.st && !ownTime(kind) ? -F.st.off : 0);
   const phT = () => (F.ghost != null && F.st ? F.ghost - F.st.off : M().toOut(Q.t));
+
+  // ---------- parts that are cut out ----------
+  // { type: 'cut', start, end } in clip time: that part isn't in the video. In Trim it's a striped part of the timeline
+  // (quicktrim.mjs), here a line on V1 where it was. One with no length is only a cut: the clip's two sides can be
+  // selected on their own, and Delete leaves that side out.
+  const cutList = () => F.fx.layers.filter(l => l.type === 'cut').sort((a, b) => a.start - b.start);
+  // leaves a..b out, with what's left out around it already; at an end of the trim, the trim gets shorter instead
+  function cutOut(a, b) {
+    let gone = cutList().filter(l => l.end >= a - 1e-3 && l.start <= b + 1e-3);
+    // (a cut that only touches it is one to go from one side to the other: it's part of this now)
+    a = Math.min(a, ...gone.map(l => l.start)); b = Math.max(b, ...gone.map(l => l.end));
+    if (a <= Q.tin + 0.02 && b >= Q.tout - 0.02) return null; // nothing would be left
+    F.fx.layers = F.fx.layers.filter(l => !gone.includes(l));
+    if (a <= Q.tin + 0.02) { Q.tin = b; return null; }
+    if (b >= Q.tout - 0.02) { Q.tout = a; return null; }
+    const l = { id: uid(), type: 'cut', track: 0, start: r4(a), end: r4(b) };
+    F.fx.layers.push(l);
+    return l;
+  }
+  // the clip's parts between the cuts, inside the trim
+  function parts() {
+    const out = [];
+    let a = Q.tin;
+    for (const l of cutList()) { if (l.end <= Q.tin || l.start >= Q.tout) continue; if (l.start > a) out.push({ a, b: l.start }); a = Math.max(a, l.end); }
+    if (Q.tout > a) out.push({ a, b: Q.tout });
+    return out;
+  }
+  const selPart = () => (F.sel && F.sel.startsWith('part:') && !F.st ? parts()[+F.sel.slice(5)] || null : null);
+  // what a click on V1 selects: the clip, or its part there when it's cut
+  const partAt = t => { const p = parts(), i = p.findIndex(x => t < x.b); return p.length < 2 ? 'clip' : 'part:' + (i < 0 ? p.length - 1 : i); };
+  function removePart() {
+    const p = selPart();
+    if (!p || parts().length < 2) return;
+    F.sel = null;
+    const l = cutOut(p.a, p.b);
+    changed(); ctx.trimmed();
+    ctx.seekTo(l ? l.end : clamp(p.a, Q.tin, Q.tout));
+  }
+  // the clip cut at t (clip time)
+  function cutHere(t) {
+    if (!(t > Q.tin + 0.05 && t < Q.tout - 0.05) || cutList().some(l => t > l.start - 0.05 && t < l.end + 0.05)) { ctx.status("It's too close to the end or another cut.", null, 4000); return; }
+    F.fx.layers.push({ id: uid(), type: 'cut', track: 0, start: r4(t), end: r4(t) });
+    F.sel = null;
+    changed();
+  }
 
   // ---------- several clips, one after another ----------
   const JN = () => ctx.clips();
@@ -524,7 +569,7 @@ export function createFx(ctx) {
     edit.className = 'qt-edit' + (F.tool ? ' tool-' + F.tool : '');
     if (F.tool === 'crop') { edit.append(boxEl(F.draft || F.fx.crop || { x: 0, y: 0, w: 1, h: 1 }, 'fx-cropbox', true)); return; }
     const l = sel;
-    if (!l || isSound(l) || isPiece(l) || l.type === 'draw' || l.type === 'speed') return;
+    if (!l || isSound(l) || isPiece(l) || l.type === 'draw' || TimeMap.TYPES.includes(l.type)) return;
     if (l.type !== 'zoom' && !(nowIn(l) >= l.start && nowIn(l) < l.end)) return;
     if (l.type === 'shape' && (l.shape === 'line' || l.shape === 'arrow')) { edit.append(dot('p1', l.x1, l.y1), dot('p2', l.x2, l.y2)); return; }
     edit.append(boxEl(l.type === 'zoom' ? zoomTarget(l).box : boxOf(l, aspect()), 'fx-selbox' + (l.type === 'zoom' ? ' zoom' : '')));
@@ -765,7 +810,7 @@ export function createFx(ctx) {
 
   // ---------- tracks: placing things without overlaps ----------
   const onTrack = (kind, i, skip) => {
-    if (!F.st || ownTime(kind)) return pool(kind).filter(x => (kind === 'z' || kind === 'sp' || (x.track | 0) === i) && x.id !== skip).map(x => ({ id: x.id, ...span(x) }));
+    if (!F.st || ownTime(kind)) return pool(kind).filter(x => (kind === 'z' || kind === 'sp' || kind === 'ct' || (x.track | 0) === i) && x.id !== skip).map(x => ({ id: x.id, ...span(x) }));
     return F.st.list.flatMap(v => itemsOf(v, kind).filter(x => (x.track | 0) === i && x.id !== skip).map(x => ({ id: x.id, ...shows(x, v) }))).filter(o => o.end > o.start + 1e-6);
   };
   const itemsOf = (v, kind) => (kind === 'a' ? v.fx.sounds : v.fx.layers.filter(l => !onV1(l)));
@@ -1301,6 +1346,20 @@ export function createFx(ctx) {
     z.style.left = pct(m.toOut(Q.tout)) + '%'; z.style.width = Math.max(0, wpct(m.outDur - m.toOut(Q.tout))) + '%';
     lane.append(a, z);
   }
+  // V1's cuts, and the part of the clip that's selected
+  function cutLines(lane, v) {
+    const p = v.open && selPart();
+    if (p) { const b = h('div', 'trk-part'); b.style.left = pct(v.m.toOut(p.a)) + '%'; b.style.width = wpct(v.m.toOut(p.b) - v.m.toOut(p.a)) + '%'; lane.append(b); }
+    for (const l of v.fx.layers) {
+      const o = v.m.toOut(l.start);
+      if (l.type !== 'cut' || o <= v.a + 1e-6 || o >= v.b - 1e-6) continue;
+      const b = h('div', 'trk-cut' + (l.end > l.start + 0.01 ? ' out' : '') + (F.sel === l.id ? ' sel' : ''));
+      b.dataset.id = l.id; if (F.st) b.dataset.v = F.st.list.indexOf(v);
+      b.style.left = pct(o + v.d) + '%';
+      b.title = l.end > l.start + 0.01 ? `${fmt(l.end - l.start)} cut out` : 'Cut';
+      lane.append(b);
+    }
+  }
   function clipRow() {
     const row = h('div', 'trow v1');
     row.dataset.kind = 'clip';
@@ -1319,7 +1378,8 @@ export function createFx(ctx) {
         const pic = knownThumb(v.x.clip); if (pic && pic.url) b.style.backgroundImage = `url("${pic.url}")`;
       }
       lane.append(b);
-      for (const l of v.fx.layers) if (onV1(l)) { const z = block(l, v); if (z) lane.append(z); }
+      for (const l of v.fx.layers) if (onV1(l) && l.type !== 'cut') { const z = block(l, v); if (z) lane.append(z); }
+      cutLines(lane, v);
     }
     if (F.markAt != null) { const g = h('div', 'trk-drop', 'Drop to combine'); lane.append(g); g.style.left = `clamp(0px, calc(${pct(F.markAt)}% - 55px), calc(100% - 110px))`; }
     requestAnimationFrame(() => drawThumbs(c));
@@ -1483,7 +1543,7 @@ export function createFx(ctx) {
       if (hi <= lo) continue;
       const X = t => (t - F.v.t0) / vspan() * w * dpr, G = thumbGrid(v, w, hh), frames = framesOf(v.path);
       g.save();
-      if (F.st) { g.beginPath(); g.rect(X(lo), 0, X(hi) - X(lo), fh); g.clip(); }
+      g.beginPath(); g.rect(X(lo), 0, X(hi) - X(lo), fh); g.clip();
       const spare = v.open ? null : knownThumb(v.x.clip), pic = spare && spare.url ? imageFor(spare.url) : null;
       if (pic && !pic.complete) pic.ready.then(redrawThumbs);
       if (!G) { if (pic && pic.naturalWidth) for (let x = X(v.a + v.d), pw = fh * pic.naturalWidth / pic.naturalHeight; x < X(hi); x += pw) g.drawImage(pic, x, 0, pw, fh); g.restore(); continue; }
@@ -1672,6 +1732,8 @@ export function createFx(ctx) {
       return;
     }
     if (v && !v.open) { foreign(e, v); return; }
+    const line = e.target.closest('.trk-cut');
+    if (line && F.mode !== 'razor') { select(line.dataset.id, true); const l = find(line.dataset.id); if (l) ctx.seekTo(l.end); return; }
     const x = b && b.dataset.id !== 'clip' ? find(b.dataset.id) : null;
     if (F.mode === 'razor') { razorAt(e, row, x); if (was) ctx.play(); return; }
     // a zoom step's diamond: edit that step (the playhead goes to where it has zoomed in), drag to move it
@@ -1687,7 +1749,7 @@ export function createFx(ctx) {
     if (!x) {
       // the clip (V1 / its sounds) gets selected, empty space clears the selection; both move the playhead
       const onClip = b && b.dataset.id === 'clip';
-      const want = onClip ? (row.dataset.kind === 'c' ? 'row:' + row.dataset.key : 'clip') : null;
+      const want = onClip ? (row.dataset.kind === 'c' ? 'row:' + row.dataset.key : partAt(xToC(e))) : null;
       if ((F.sel || null) !== want) select(want, true);
       seekAt(xToT(e)); F.drag = { tl: true, seek: true };
       return;
@@ -1725,7 +1787,7 @@ export function createFx(ctx) {
   // the playhead a step on or back, over the edges of the clips too (d: seconds of the video; false for a single clip)
   function nudge(d) { if (!F.st || !F.on) return false; seekAt(phT() + d); return true; }
   // the razor: added blocks split where clicked; the clip's sound rows are cut (Shift: every sound
-  // row, and every block there); the video itself can't be cut yet
+  // row, and every block there), and on V1 the clip itself, sound and all
   function razorAt(e, row, x) {
     const t = snapT(xToT(e), e, x ? x.id : null), c = M().toClip(t);
     const own = y => (clipKind(y) ? c : t);
@@ -1738,7 +1800,7 @@ export function createFx(ctx) {
     }
     if (x && !isPiece(x)) { split(x.id, own(x)); return; }
     if (row.dataset.kind === 'c') { razorRows([row.dataset.key], c); return; }
-    if (row.dataset.kind === 'clip') ctx.status("The video itself can't be cut yet. Click a sound row (A1, A2...) to cut it, or Shift+click to cut all of them.", null, 6000);
+    if (row.dataset.kind === 'clip') cutHere(c);
   }
   tracksEl.addEventListener('dblclick', e => {
     if (F.mode === 'razor') return;
@@ -1890,7 +1952,22 @@ export function createFx(ctx) {
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) tracksEl.addEventListener(ev, endTracks);
   tracksEl.addEventListener('contextmenu', e => menuAt(e));
   function menuAt(e) {
-    const v = clipOf(e.target);
+    const v = clipOf(e.target), line = e.target.closest('.trk-cut'), onClip = e.target.closest('.trow.v1 .trk-b.vb');
+    if (line && (!v || v.open)) {
+      e.preventDefault();
+      const id = line.dataset.id, l = find(id);
+      select(id, true);
+      if (l) openMenu(e.clientX, e.clientY, [{ text: l.end > l.start + 0.01 ? 'Put Back' : 'Remove Cut', hint: 'Del', run: () => remove(id) }]);
+      return;
+    }
+    if (onClip && !F.st) {
+      e.preventDefault();
+      const t = xToC(e);
+      select(partAt(t), true);
+      openMenu(e.clientX, e.clientY, [{ icon: 'razor', text: 'Cut Here', hint: 'C', run: () => cutHere(t) },
+        { text: 'Cut Out This Part', hint: 'Del', run: removePart, disabled: !selPart() }]);
+      return;
+    }
     if (v && e.target.closest('.trow').dataset.kind === 'clip' && e.target.closest('.trk-b').dataset.id === 'clip') {
       e.preventDefault();
       if (v.open) select('clip', true);
@@ -2130,19 +2207,27 @@ export function createFx(ctx) {
       else if (l.type === 'blur') rangeRow(box, 'Strength', l.strength, 1, 10, v => { l.strength = v; });
       else if (l.type === 'zoom') zoomProps(box, l);
       else if (l.type === 'draw') drawProps(box, l);
-      if (l.type === 'speed') speedProps(box, l); else timeRow(box, l);
+      if (l.type === 'speed') speedProps(box, l); else if (l.type === 'cut') cutProps(box, l); else timeRow(box, l);
     } else if (l && isSound(l)) {
       title = 'Audio';
       box.append(h('div', 'fx-hint', `${l.name}. Drag it to move it or onto another track, drag its ends to choose the part that plays. Double-click it to add a volume point, drag points up and down, right-click one to remove it.`));
       volumeRows(box, l.vol, !!l.mute, v => { l.vol = v; if (v > 0) l.mute = false; ctx.gainsChanged(); }, () => { l.mute = !l.mute; ctx.gainsChanged(); ctx.audioChanged(); changed(); });
       const r = h('div', 'fx-prow'); r.append(iconBtn('trash', 'Delete (Del)', () => remove(l.id))); box.append(r);
     }
+    if (selPart()) {
+      const p = selPart(), r = h('div', 'fx-prow'), b = h('button', 'btn sm ghost', 'Cut Out');
+      title = 'Part of the clip';
+      b.title = 'Leave this part out (Del)';
+      b.onclick = removePart;
+      r.append(h('span', 'fx-pval wide', `${fmt(p.a)} to ${fmt(p.b)}`), b);
+      box.append(r);
+    }
     // the clip itself (or nothing) selected: the side panel shows its trim and sound under a hint
     // (crop, fades and speed are in Effects)
     if (!title) {
       title = 'Clip';
       box.append(h('div', 'fx-hint', F.st && F.sel === 'clip' ? 'One of the combined clips. Drag it to another place, drag its ends to trim it. The clip itself stays as it is.' : F.sel === 'clip'
-        ? 'The clip. Drag its ends on V1 to trim it. Crop, fades and speed are in the Effects tab.'
+        ? 'The clip. Drag its ends on V1 to trim it. To leave a part out, cut it with the razor (C) on both sides, click it and press Delete. Crop, fades and speed are in the Effects tab.'
         : 'Click something on the timeline or the video to change it, or add text, shapes, audio and effects from the tabs on the left.'));
     }
     head.textContent = title;
@@ -2288,6 +2373,15 @@ export function createFx(ctx) {
     r.append(done, reset); box.append(r);
     box.append(h('div', 'fx-hint', 'Drag on the video to draw the crop, drag any side or corner to resize it, drag inside it to move it. Shift while dragging switches the lock. The export comes out at this shape.'));
   }
+  function cutProps(box, l) {
+    const out = l.end > l.start + 0.01;
+    if (out) timeRow(box, l);
+    const r = h('div', 'fx-prow'), b = h('button', 'btn sm ghost', out ? 'Put Back' : 'Remove Cut');
+    b.onclick = () => remove(l.id);
+    r.append(h('span', 'fx-pval wide', out ? `${fmt(l.end - l.start)} cut out here` : ''), b);
+    box.append(r);
+    if (!out) box.append(h('div', 'fx-hint', 'Click a side of the cut and press Delete to leave it out.'));
+  }
   function speedProps(box, l) {
     chipRow(box, 'Speed', TimeMap.RATES.map(v => [v, `${v}×`]), l.rate, v => { l.rate = v; });
     chipRow(box, 'Sound', [[false, 'Normal pitch'], [true, 'Mute']], !!l.mute, v => { l.mute = v; });
@@ -2313,7 +2407,7 @@ export function createFx(ctx) {
       });
       r.append(h('span', 'fx-plabel short', label), inp);
     }
-    r.append(iconBtn('trash', 'Delete (Del)', () => remove(l.id)));
+    if (l.type !== 'cut') r.append(iconBtn('trash', 'Delete (Del)', () => remove(l.id)));
     box.append(r);
   }
   function iconBtn(ic, title, run) { const b = h('button', 'ibtn sm'); b.title = title; b.append(icoSpan(ic)); b.onclick = run; return b; }
@@ -2349,6 +2443,7 @@ export function createFx(ctx) {
     }
     if ((k === 'delete' || k === 'backspace') && selFade()) { removeFade(selFade()); return true; }
     if ((k === 'delete' || k === 'backspace') && selected()) { remove(F.sel); return true; }
+    if ((k === 'delete' || k === 'backspace') && selPart()) { removePart(); return true; }
     if (k === 'delete' && F.st && F.sel === 'clip') { JN().takeOut(openView().x); return true; }
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
     if (k === 'v') { setMode('select'); return true; }
@@ -2359,6 +2454,8 @@ export function createFx(ctx) {
   // Ctrl+C/V/D/K with a block selected (or one copied); returns true when handled
   function onCtrl(e, k) {
     if (!F.on) return false;
+    if ('cdk'.includes(k) && selected() && selected().type === 'cut') return k !== 'c'; // (Ctrl+C is the video then)
+    if (k === 'k' && (F.sel === 'clip' || selPart()) && !F.st) { cutHere(Q.t); return true; }
     if (k === 'c' && selected()) { copyBlock(F.sel); return true; }
     if (k === 'd' && selected()) { duplicate(F.sel); return true; }
     if (k === 'k' && selected()) { split(F.sel); return true; }
@@ -2385,10 +2482,15 @@ export function createFx(ctx) {
   return {
     load, state, rasterize, frame, layout, onKey, onCtrl, dropFile, remove, select, renderAll, renderTools, renderTracks, allPts, hasVisual,
     sounds: () => F.fx.sounds, cuts: () => F.fx.cuts, fades: () => F.fx.fades, aMuted, selectedId: () => F.sel, setOn, fitView, useAsset, tab: () => (F.panelOff ? null : F.tab), pickTab,
-    hasContent: () => hasContent(F.fx), view: () => ({ ...F.v }), setView: (a, b) => setView(a, b),
+    // (parts cut out are made in Trim: they're no reason to be in Edit)
+    hasContent: () => hasContent({ ...F.fx, layers: F.fx.layers.filter(l => l.type !== 'cut') }), view: () => ({ ...F.v }), setView: (a, b) => setView(a, b),
     map: () => M(), syncMap: () => { if (syncMap()) { bump(); renderAll(); } },
     setState(fx) { load(fx); ctx.changed(); }, // tests
     thumbCount: () => [...TH.clips.values()].reduce((n, f) => n + f.size, 0), // tests
+    // parts that are cut out: Trim draws and drags them. set: while one is dragged; done: let go.
+    cutList, cutOut: (a, b) => { const l = cutOut(a, b); changed(); return l; }, putBack: id => remove(id), changed,
+    setCut: (id, a, b) => { const l = find(id); if (l) { l.start = r4(a); l.end = r4(b); bump(); } },
+    clearCuts: () => { if (cutList().length) { F.fx.layers = F.fx.layers.filter(l => l.type !== 'cut'); changed(); } },
     // several clips (join.mjs)
     live: () => F.fx, carriedSounds: () => F.carry.sounds, stitch: () => F.st, seekAt, nudge, arrived, moving: () => !!F.moving,
     ends: last => { if (!F.st || !F.on) return false; seekAt(last ? F.st.total - F.st.off - 1 / (Q.fps || 30) : -F.st.off); return true; },

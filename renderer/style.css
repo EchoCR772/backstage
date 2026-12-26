@@ -1464,3 +1464,25 @@ input[type=range]:hover::-webkit-slider-thumb{width:8px;height:22px;margin-top:-
 @media (prefers-reduced-motion:reduce){
   .btn,.mbtn,.chip,.sortbtn,.hbtn,.cbtn,.as-tile,.toastbtn,.modal,.modal-ov,.set-box,#setov,#tip,.toggle,.toggle::after,input[type=range]::-webkit-slider-thumb{transition:none}
 }
+
+/* parts that are cut out: striped in Trim, a line on V1 in Edit */
+.qt-cuts{position:absolute;left:0;right:0;top:60px;height:56px;pointer-events:none}
+.qt-cut{position:absolute;top:0;bottom:0;pointer-events:auto;cursor:pointer;background:repeating-linear-gradient(135deg,rgba(12,12,14,.86) 0 7px,rgba(48,47,54,.86) 7px 14px);outline:1px solid rgba(255,255,255,.28);outline-offset:-1px;display:flex;align-items:center;justify-content:center;gap:6px}
+.qt-cut.sel{outline-color:#fff}
+.qt-cutg{position:absolute;top:0;bottom:0;width:9px;background:#c9c8d0;cursor:ew-resize;touch-action:none}
+.qt-cutg::after{content:"";position:absolute;left:50%;top:50%;width:2px;height:16px;margin:-8px 0 0 -1px;background:#3a3940;border-radius:1px}
+.qt-cutg.s{left:0;border-radius:3px 0 0 3px}
+.qt-cutg.e{right:0;border-radius:0 3px 3px 0}
+.qt-cutl{font-size:12px;font-weight:600;color:#fff;font-variant-numeric:tabular-nums;pointer-events:none}
+.qt-cutl:empty{display:none}
+.qt-cutx{width:20px;height:20px;padding:0;border:0;border-radius:5px;background:rgba(0,0,0,.6);color:#d8d7dd;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.qt-cutx:hover{background:#000;color:#fff}
+.qt-cutx .ico{width:12px;height:12px;pointer-events:none}
+.qt-cut.slim .qt-cutx{position:absolute;top:-22px;left:50%;margin-left:-10px;background:#26252b;opacity:0;transition:opacity .1s}
+.qt-cut.slim:hover .qt-cutx,.qt-cut.slim.sel .qt-cutx{opacity:1}
+.qt-cut.slim .qt-cutg{width:6px}
+.trk-cut{position:absolute;top:0;bottom:0;width:11px;margin-left:-5.5px;z-index:4;cursor:pointer}
+.trk-cut::before{content:"";position:absolute;left:5px;top:0;bottom:0;width:1px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.7)}
+.trk-cut.out::before{left:4px;width:3px;background:repeating-linear-gradient(0deg,#fff 0 4px,#4a4950 4px 8px)}
+.trk-cut:hover::before,.trk-cut.sel::before{background:var(--acc)}
+.trk-part{position:absolute;top:0;bottom:0;border:2px solid #c9c8d0;border-radius:4px;background:rgba(255,255,255,.08);pointer-events:none;z-index:2}
