@@ -1125,8 +1125,10 @@ body.editlevel #libside{align-self:start;height:calc(100% - var(--qttlh,330px))}
 .qt-arow.silent .qt-aname{color:var(--mute)}
 /* Trim's Speed row: the whole trim plays and exports at this speed */
 .qt-speedrow{grid-column:1/-1;display:flex;align-items:center;gap:10px}
+.qt-speedrow label{flex:0 0 38px}
 .qt-speed{flex:1;display:flex;gap:3px;min-width:0}
 .qt-speed .chip{flex:1 1 0;min-width:0;padding:4px 0;text-align:center;font-size:11.5px;border-radius:6px;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+.qt-speed .chip:disabled{opacity:.4;cursor:default;color:var(--mute)}
 /* full screen (F): the picture fills the screen with a play bar over it that hides while playing */
 .qt-fsbar{display:none}
 body.qtfull #qt{z-index:35}

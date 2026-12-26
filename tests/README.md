@@ -31,6 +31,7 @@ screen too, without focus or sound, and leaves the clipboard alone.
 - `videoroom.test.js`: how much room the video gets by window width (1920, 1536, 1366, 1280): the sidebar and clip list go down to pictures only where it's tight, one click opens them, and your own choice is kept.
 - `leaving.test.js`: leaving a clip with back (mouse, arrow, Alt+Left) asks about unsaved changes in Edit, once; Trim saves as you go.
 - `cliplist.test.js`: the editor's clip list (compact cards, virtual scrolling, games filter it, back to top).
+- `keys.test.js`: going through clips with the keyboard, on a library made in tests/out (up and down, 1-4 and 0 with the Last row, keys pressed while the next clip is still opening, holding down, Del in Trim, Ctrl+C on the card under the mouse).
 - `encore.test.js`: Encore recordings (audio rows, badge, size preview, exports).
 - `searchclear.test.js`: the clear button in the search box above the cards.
 - `games.test.js`: finding a game (sidebar search and Recent / Alphabetical sort), Edit's tabs in the sidebar, the Clips tab's game picker, folding the panel, the timeline running under the sidebar.

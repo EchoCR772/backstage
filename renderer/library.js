@@ -431,8 +431,8 @@ $('appmenu').onclick = e => {
     ] },
     { text: 'Playback', sub: [
       { text: 'Play / Pause', hint: 'Space', run: () => q.toggle(), disabled: !ed },
-      { text: 'Previous Clip', run: () => q.step(-1), disabled: !ed || !q.hasPrev() },
-      { text: 'Next Clip', run: () => q.step(1), disabled: !ed || !q.hasNext() },
+      { text: 'Previous Clip', hint: 'Up', run: () => q.step(-1), disabled: !ed || !q.hasPrev() },
+      { text: 'Next Clip', hint: 'Down', run: () => q.step(1), disabled: !ed || !q.hasNext() },
       '-',
       { text: `Back ${skipSecs()} Seconds`, hint: 'J', run: () => q.seek(-skipSecs()), disabled: !ed },
       { text: `Forward ${skipSecs()} Seconds`, hint: 'L', run: () => q.seek(skipSecs()), disabled: !ed },
@@ -2267,6 +2267,7 @@ function clipMoved({ from, to, name, url }) {
   for (const x of H.list) if (x.clip && samePathR(x.clip, from)) x.clip = to; // Forward still finds it
   const move = c => { if (c && samePathR(c.path, from)) { c.path = to; c.name = name; c.url = url; } };
   if (L.data) L.data.clips.forEach(move);
+  if (L.deleting) L.deleting.forEach(move);
   if (window.qtClipMoved) window.qtClipMoved(from, to, move);
   if (L.thumbs.has(from)) { L.thumbs.set(to, L.thumbs.get(from)); L.thumbs.delete(from); }
   for (const set of [L.sel, L.opened]) if (set.has(from)) { set.delete(from); set.add(to); }
@@ -2362,7 +2363,8 @@ function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) 
   });
 }
 
-async function trashClips(list) {
+// leave: called once it's going to happen (the editor opens another clip first)
+async function trashClips(list, leave) {
   if (!list.length) return;
   stopPreview();
   const n = list.length, size = fmtSize(list.reduce((s, c) => s + c.size, 0));
@@ -2373,8 +2375,11 @@ async function trashClips(list) {
       ? (n === 1 ? `The clip (${size}) will be permanently deleted.` : `${n} clips (${size}) will be permanently deleted.`)
       : (n === 1 ? `This moves the clip (${size}) to the Recycle Bin, so you can still get it back.` : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`),
   }))) return;
+  L.deleting = list; // (a clip renamed in the editor gets its new file name as it closes)
+  if (leave) await leave();
   if (window.qtCloseTabsFor) await window.qtCloseTabsFor(list.map(c => c.path), []);
-  const paths = list.map(c => c.path); // (after closing: a clip renamed in the editor gets its new file name then)
+  const paths = list.map(c => c.path);
+  L.deleting = null;
   afterTrash(await T.libTrash(paths, true), n === 1 ? 'the clip' : `${n} clips`);
 }
 
@@ -2512,7 +2517,10 @@ function libKey(e) {
     const c = L.sel.size ? L.sel.size === 1 && selected()[0] : keyClip();
     if (c) { e.preventDefault(); renameClip(c); return true; }
   }
-  if (!typing && ctrl && k === 'c' && L.sel.size && !String(window.getSelection())) { e.preventDefault(); copyClips(selected()); return true; }
+  if (!typing && ctrl && k === 'c' && !String(window.getSelection())) {
+    const c = keyClip();
+    if (L.sel.size || c) { e.preventDefault(); copyClips(L.sel.size ? selected() : [c]); return true; }
+  }
   if (k === 'escape') {
     if (!$('ctxmenu').hidden) { hideMenu(); previewUnderMouse(); }
     else if (L.sel.size) clearSel();

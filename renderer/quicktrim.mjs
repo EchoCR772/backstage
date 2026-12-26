@@ -368,26 +368,51 @@ $('qtclose').onclick = () => qtHide();
 $('qt').addEventListener('pointerdown', e => { if (e.target === $('qt') && e.button === 0) qtHide(); });
 
 // ---------- previous / next clip (in the library's current list) ----------
+// Q.goal: the clip on its way in. Steps count from it (quick presses each move one clip), and keys that
+// trim or copy wait for it (Q.next), so they never land on the clip that's leaving.
+Q.goal = null; Q.next = [];
 function neighbor(d) {
-  if (!Q.clip || !L.list.length) return null;
-  const i = L.list.findIndex(c => samePathR(c.path, Q.clip.path));
+  const from = Q.goal || Q.clip;
+  if (!from || !L.list.length) return null;
+  const i = L.list.findIndex(c => samePathR(c.path, from.path));
   return i < 0 ? null : L.list[i + d] || null;
 }
 async function step(d) { const c = neighbor(d); if (c) await goClip(c); }
 // the editor moves on to another clip (its edits are saved first)
 async function goClip(c) {
   if (!c || !Q.tab) return;
-  if (Q.clip && samePathR(c.path, Q.clip.path)) return;
-  if (!(await canLeave())) return;
+  if (!Q.goal && Q.clip && samePathR(c.path, Q.clip.path)) return;
+  Q.goal = c; Q.next = [];
+  try { await openNext(c); } finally {
+    if (Q.goal === c) {
+      const next = Q.next;
+      Q.goal = null; Q.next = [];
+      if (Q.info && Q.clip === c) for (const f of next) f();
+    }
+  }
+}
+const soon = f => { if (Q.goal) Q.next.push(f); else if (Q.info) f(); };
+async function openNext(c) {
+  if (!(await canLeave()) || Q.goal !== c || !Q.tab) return;
   const open = findTab(c.path);
   if (open) { activate(open); return; }
   const tab = Q.tab;
   await flushSave();
+  if (Q.goal !== c || Q.tab !== tab) return; // another step came after this one, or the editor closed
   unload();
   tab.clip = c; tab.st = null; tab.peaks = null; tab.strip = null;
   if (L.opened && !L.opened.has(c.path)) { L.opened.add(c.path); updateCardEdit(c); }
   await load(tab);
   navCommit();
+}
+
+// Del in Trim: the clip goes and the next one opens (the one before it at the end of the list)
+let deleting = false;
+async function deleteOpen() {
+  if (deleting || !Q.clip) return;
+  deleting = true;
+  const next = neighbor(1) || neighbor(-1);
+  try { await trashClips([Q.clip], async () => { if (next) { await goClip(next); await Q.away; } }); } finally { deleting = false; }
 }
 
 // ---------- Trim / Edit ----------
@@ -871,6 +896,7 @@ function frame() {
   $('qtsize').classList.toggle('over', outSz > discordBytes());
   if (document.activeElement !== $('qtin')) $('qtin').value = fmt(Q.tin);
   if (document.activeElement !== $('qtout')) $('qtout').value = fmt(Q.tout);
+  showLast();
   $('qtreset').disabled = !(Q.tin > 0.01 || Q.tout < Q.dur - 0.01);
   requestAnimationFrame(frame);
 }
@@ -991,6 +1017,28 @@ function drawSavedStrip(tab) {
 function setIn(t) { Q.tin = qclamp(t, 0, Q.tout - 0.1); seekTo(Q.tin); drawWave(); scheduleSave(); }
 function setOut(t) { Q.tout = qclamp(t, Q.tin + 0.1, Q.dur); if (Q.t > Q.tout) seekTo(Q.tout); drawWave(); scheduleSave(); }
 $('qtreset').onclick = () => { Q.tin = 0; Q.tout = Q.dur; seekTo(0); drawWave(); scheduleSave(); };
+// keep the last seconds of the clip (what a replay is saved for), 0 = the whole clip: a row under Speed and
+// the keys 1-4 and 0
+const LAST = [5, 10, 15, 30];
+function keep(k) {
+  if (k === '0') { if (!$('qtreset').disabled) $('qtreset').click(); return; }
+  const secs = LAST[k - 1];
+  if (secs < Q.dur - 0.1) { Q.tout = Q.dur; Q.tin = Q.dur - secs; } else { Q.tin = 0; Q.tout = Q.dur; }
+  seekTo(Q.tin); drawWave(); scheduleSave();
+}
+const lastBtns = LAST.map((secs, i) => {
+  const b = h('button', 'chip', `${secs} s`);
+  b.title = `Keep the last ${secs} seconds (${i + 1})`;
+  b.onclick = () => keep(String(i + 1));
+  return b;
+});
+$('qtlast').replaceChildren(...lastBtns);
+function showLast() {
+  lastBtns.forEach((b, i) => {
+    b.disabled = !(LAST[i] < Q.dur - 0.1);
+    b.classList.toggle('on', !b.disabled && Q.tout > Q.dur - 0.01 && Math.abs(Q.dur - LAST[i] - Q.tin) < 0.01);
+  });
+}
 // typing a start or end time
 for (const [id, fn, get] of [['qtin', setIn, () => Q.tin], ['qtout', setOut, () => Q.tout]]) {
   const el = $(id);
@@ -1404,8 +1452,9 @@ const libClip = () => (L.data && L.data.clips.find(x => samePathR(x.path, Q.clip
 const favNow = () => !!libClip().fav;
 
 // ---------- shortcuts ----------
-const KEYS = () => [['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead'],
-  ['E', 'Edit / back to Trim'], ['T G S A', 'Edit: text, picture, shape, add audio'], ['V  C', 'Edit: select / razor (cut)'], ['Del', 'Delete the selected effect'], ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], [',  .', 'One frame back / forward'], ['←  →', 'One frame (Shift = 1 second)'],
+const KEYS = () => [['↑  ↓', 'Previous / next clip'], ['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead'],
+  ['1  2  3  4', `Trim: keep the last ${LAST.join(', ').replace(/, (\d+)$/, ' or $1')} seconds`], ['0', 'Trim: the whole clip'], ['Del', 'Trim: delete the clip'],
+  ['E', 'Edit / back to Trim'], ['T G S A', 'Edit: text, picture, shape, add audio'], ['V  C', 'Edit: select / razor (cut)'], ['Del', 'Edit: delete the selected effect'], ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], [',  .', 'One frame back / forward'], ['←  →', 'One frame (Shift = 1 second)'],
   ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Jump to start / end of the trim'], ['F', 'Full screen (Esc leaves)'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
   ['Esc', 'Deselect'], ['Ctrl+W', 'Close the clip']];
 window.qtKeys = KEYS; // the ☰ menu's Keyboard Shortcuts lists them too
@@ -1451,13 +1500,18 @@ function onKey(e) {
   if (ctrl && k === 'o') { e.preventDefault(); pickFile(); return; }
   if (ctrl && k === ',') { e.preventDefault(); openSettings(); return; }
   if (e.altKey && (k === 'arrowleft' || k === 'arrowright')) { e.preventDefault(); navInput(k === 'arrowleft' ? -1 : 1, true); return; }
-  if (ctrl && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-  if (ctrl && !e.shiftKey && !e.altKey && FX.onCtrl(e, k)) { e.preventDefault(); return; }
-  if (ctrl && k === 'c') { if (String(window.getSelection())) return; e.preventDefault(); exportAs('video', 'clipboard'); return; }
+  if (ctrl && k === 'z') { e.preventDefault(); if (Q.goal) return; if (e.shiftKey) redo(); else undo(); return; }
+  if (ctrl && !e.shiftKey && !e.altKey && !Q.goal && FX.onCtrl(e, k)) { e.preventDefault(); return; }
+  if (ctrl && k === 'c') { if (String(window.getSelection())) return; e.preventDefault(); soon(() => exportAs('video', 'clipboard')); return; }
   if (ctrl && k === 'v') { pasteKey(); return; }
   if (ctrl && k === 'f') { e.preventDefault(); findClips(); return; }
   if (k === 'f2') { e.preventDefault(); editTitle(); return; }
-  if (ctrl || e.altKey || !Q.dur || Q.exporting) return;
+  if (ctrl || e.altKey || Q.exporting) return;
+  // up and down: the next clip in the list; held down, one after another as fast as they open
+  if (k === 'arrowdown' || k === 'arrowup') { e.preventDefault(); if (!(e.repeat && Q.goal)) step(k === 'arrowdown' ? 1 : -1); return; }
+  if (Q.level === 'trim' && /^[0-4]$/.test(k) && !e.shiftKey) { e.preventDefault(); if (e.repeat) return; soon(() => { if (Q.level === 'trim') keep(k); }); return; }
+  if (Q.level === 'trim' && k === 'delete') { e.preventDefault(); if (!e.repeat && !Q.goal) deleteOpen(); return; }
+  if (!Q.dur || Q.goal) return;
   if (FX.onKey(e, k)) { e.preventDefault(); return; }
   if (k === 'e') { e.preventDefault(); if (Q.level === 'edit') backToTrim(); else setLevel('edit'); return; }
   if (k === 'f') { e.preventDefault(); setFull(true); return; }
