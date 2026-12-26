@@ -784,6 +784,7 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     if (last && last.rate === g.rate && last.mute === g.mute && g.c0 - last.c1 < 1e-6) last.c1 = g.c1;
     else segs.push({ ...g, jump: g.c0 - (last ? last.c1 : start) > 1e-6 }); // (jump: something before it is cut out)
   }
+  if (!segs.length) throw new Error('Everything in the trim is cut out.');
   let cw = even(W), ch = even(H), cx = 0, cy = 0;
   if (fx.crop) {
     cw = even(fx.crop.w * W); ch = even(fx.crop.h * H);
@@ -2473,8 +2474,9 @@ function followMoved(clips) {
 }
 
 // Clips in drafts are found again the same way: the file is gone from where it was, and exactly one is that clip.
+const movedClips = new Map(); // editKey(where it was) -> where it is
 function followCombined(clips) {
-  const items = Object.values(combined.all()).flatMap(r => r.items);
+  const items = Object.values(combined.all()).flatMap(r => r.items), moves = new Map();
   if (!items.length) return;
   const at = new Map(clips.map(c => [editKey(c.path), c])), same = new Map();
   for (const c of clips) if (c.id) same.set(c.id, same.has(c.id) ? null : c); // (null: more than one)
@@ -2483,9 +2485,13 @@ function followCombined(clips) {
     if (here) { if (!x.clip && here.id) { x.clip = here.id; combined.save(); } continue; }
     const to = x.clip && same.get(x.clip);
     if (!to || fs.existsSync(x.path) || !fs.existsSync(path.parse(x.path).root)) continue;
+    moves.set(x.path, to.path);
+    movedClips.set(editKey(x.path), to.path);
     x.path = to.path;
     combined.save();
   }
+  // (the editor may have that draft open; a clip whose file it's reading follows once it's closed)
+  for (const [from, to] of moves) if (!qtFiles.has(editKey(from))) tellMoved(from, to);
 }
 
 let scanning = null;
@@ -3022,7 +3028,11 @@ async function runSilenceQueue() {
 ipcMain.handle('qt-close', (_e, p) => {
   qtFiles.delete(editKey(p)); closeUnusedFds(); renamePending(p);
   // it was moved while it was open: its trim follows it now
-  if (editFor(p) && !fs.existsSync(p) && win && !win.isDestroyed()) win.webContents.send('lib-changed');
+  if (!fs.existsSync(p)) {
+    const to = movedClips.get(editKey(p));
+    if (to) tellMoved(p, to);
+    if (editFor(p) && win && !win.isDestroyed()) win.webContents.send('lib-changed');
+  }
 });
 ipcMain.handle('qt-wave', wrap(async (_e, p, dur, buckets, tracks) => {
   if (!qtFiles.has(editKey(p))) throw new Error('Not open.');
@@ -3034,6 +3044,8 @@ const combinedId = id => typeof id === 'string' && /^c\d[a-z0-9]{6,30}$/.test(id
 const inDraft = p => Object.values(combined.all()).some(r => !r.done && r.items.some(x => samePath(x.path, p)));
 function saveCombined(r) {
   if (!r || !combinedId(r.id) || !Array.isArray(r.items) || r.items.length < 2) throw new Error("That can't be saved.");
+  // (the page can still have a clip's old path for a moment)
+  for (const x of r.items) { const to = x && typeof x.path === 'string' && movedClips.get(editKey(x.path)); if (to && !fs.existsSync(x.path)) x.path = to; }
   const all = combined.all(), had = all[r.id], was = new Map((had ? had.items : []).map(x => [editKey(x.path), x.clip]));
   all[r.id] = {
     id: r.id, name: cleanTitle(r.name) || null, made: had ? had.made : Date.now(), changed: Number(r.changed) || Date.now(), done: !!r.done,
@@ -3084,6 +3096,7 @@ ipcMain.handle('space-putback', wrap(async (_e, id) => {
   const r = asides.get(id);
   if (!r || !fs.existsSync(heldFile(r))) throw new Error("That original isn't there anymore.");
   if (qtFiles.has(editKey(r.now))) throw new Error('That clip is open. Close it first.');
+  if (sizeAt(r.now) === r.newSize && inDraft(r.now)) throw new Error('A draft uses the shorter clip. Export or delete that draft first.'); // (its trims are about the short one)
   const all = names.all(), fa = favs.all(), pa = picked.all(), nk = r.newKey;
   // the shorter clip as it was made (not one that was cut again since: that stays beside it)
   if (sizeAt(r.now) === r.newSize) {
@@ -3167,17 +3180,18 @@ function keepFile(f, b) {
   try { if (fs.statSync(f).size === b.length) { fs.utimesSync(f, new Date(), new Date()); return; } } catch (e) { /* not there yet */ }
   writeWhole(f, b, true);
 }
-// Every change to a text or drawing makes a new picture. Ones no saved edit uses any more go after 30 days.
+// Every change to a text or drawing makes a new picture. Ones no saved edit or combined video uses any more go after 30 days.
 function cleanPictures() {
   try {
-    if (!Object.keys(allEdits()).length) return; // nothing to go by
+    const files = [editsFile(), path.join(app.getPath('userData'), 'combined.json')];
+    if (!Object.keys(allEdits()).length && !Object.keys(combined.all()).length) return; // nothing to go by
     const used = new Set();
-    for (const f of [editsFile(), editsFile() + '.bak', editsFile() + '.damaged']) {
+    for (const f of files.flatMap(x => [x, x + '.bak', x + '.damaged'])) {
       let text = '';
       try { text = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') return; }
       for (const n of text.match(/[0-9a-f]{40}\.\w+/g) || []) used.add(n);
     }
-    for (const n of JSON.stringify(allEdits()).match(/[0-9a-f]{40}\.\w+/g) || []) used.add(n);
+    for (const n of JSON.stringify([allEdits(), combined.all()]).match(/[0-9a-f]{40}\.\w+/g) || []) used.add(n);
     for (const n of fs.readdirSync(fxDir())) {
       if (!/^[0-9a-f]{40}\.\w+$/.test(n) || used.has(n)) continue;
       try { if (Date.now() - fs.statSync(fxFile(n)).mtimeMs > 30 * 24 * 3600 * 1000) fs.rmSync(fxFile(n)); } catch (e) { /* another time */ }

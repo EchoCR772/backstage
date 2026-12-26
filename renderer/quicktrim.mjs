@@ -413,7 +413,7 @@ function subParts(c) {
 // a clip's file was renamed (Settings > File names): its tabs follow (the open clip is never renamed under the editor)
 window.qtClipMoved = (from, to, move) => {
   for (const t of Q.tabs) move(t.clip);
-  JN.moved(move);
+  JN.moved(move, from, to);
   if (Q.clip) move(Q.clip);
   if (Q.visible) { renderClipList(true, true); if (Q.clip && samePathR(Q.clip.path, to)) showHead(); }
 };
@@ -1295,17 +1295,19 @@ for (const [id, fn, get] of [['qtin', markIn, () => Q.tin], ['qtout', markOut, (
   el.addEventListener('blur', () => { const t = parse(el.value); if (Q.dur && !isNaN(t) && el.value !== fmt(get())) fn(t); });
 }
 
+// A trim's ends to the millisecond. On a freeze more exactly: it's 2 ms of the clip, so half of one is a quarter of the freeze.
+const near = t => { const n = FX.live().layers.some(l => l.type === 'freeze' && t > l.start - 0.001 && t < l.end + 0.001) ? 1e6 : 1000; return Math.round(t * n) / n; };
 function editState() {
   const audio = audioState(), fx = FX.state();
   const trimmed = Q.tin > 0.01 || Q.tout < Q.dur - 0.01;
   if (!trimmed && !Object.keys(audio).length && !fx && Q.speed === 1) return null;
-  const e = { in: Math.round(Q.tin * 1000) / 1000, out: Math.round(Q.tout * 1000) / 1000, dur: Q.dur, audio };
+  const e = { in: near(Q.tin), out: near(Q.tout), dur: Q.dur, audio };
   if (fx) e.fx = fx;
   if (Q.speed !== 1) e.speed = Q.speed;
   return e;
 }
 // ---------- undo / redo (Ctrl+Z, Ctrl+Shift+Z): trims, audio rows and effects ----------
-const snapNow = () => JSON.stringify({ tin: Math.round(Q.tin * 1000) / 1000, tout: Math.round(Q.tout * 1000) / 1000, audio: audioState(), fx: FX.state(), speed: Q.speed },
+const snapNow = () => JSON.stringify({ tin: near(Q.tin), tout: near(Q.tout), audio: audioState(), fx: FX.state(), speed: Q.speed },
   (k, v) => (k === 'png' || k === 'sig' || k === 'missing' || k === 'open' ? undefined : v)); // (open: its slider is showing in the side panel)
 function pushHistory() {
   const s = snapNow();
@@ -1335,7 +1337,7 @@ function putBack(o) {
 }
 $('qtundo').onclick = () => undo();
 $('qtredo').onclick = () => redo();
-function scheduleSave() { if (JN.cur()) FX.moved(); clearTimeout(Q.saveTimer); Q.saveTimer = setTimeout(flushSave, 250); schedulePrepare(); }
+function scheduleSave() { FX.uncover(); if (JN.cur()) FX.moved(); clearTimeout(Q.saveTimer); Q.saveTimer = setTimeout(flushSave, 250); schedulePrepare(); }
 // make the trimmed clip in the background so Copy Video and dragging the card are instant
 function schedulePrepare(ms = 900) {
   clearTimeout(Q.prepTimer);
@@ -1602,11 +1604,11 @@ async function replaceOriginal() {
   if (!Q.loaded || !Q.info || Q.exporting || leftRunning()) return;
   const trimmed = Q.tin > 0.01 || Q.tout < Q.dur - 0.01;
   if (!trimmed) { done({ title: 'Nothing to replace', detail: 'Trim the clip first.', cls: 'err', ms: 5000 }); return; }
-  if (FX.hasVisual()) { done({ title: 'Replace Original only trims', detail: 'Crop, zoom, text and the other picture effects need an export. Hide or remove them first.', cls: 'err', ms: 8000 }); return; }
+  if (FX.hasVisual()) { done({ title: 'Replace Original only trims', detail: 'Crop, zoom, text, parts cut out and the other picture effects need an export. Hide or remove them first.', cls: 'err', ms: 8000 }); return; }
   pause();
   if (!(await confirmBox({
     title: 'Replace the original?',
-    body: `The original video will be permanently deleted. The trimmed clip (${fmtLen(Q.tout - Q.tin)}) takes its place with the same ${L.renameFiles && Q.clip.title ? 'date and audio tracks, under the name "' + Q.clip.title + '"' : /\.(mp4|m4v|mov)$/i.test(Q.clip.path) ? 'file name, date and audio tracks' : 'date and audio tracks, as an .mp4 file'}.`,
+    body: `The original video will be permanently deleted. The trimmed clip (${fmtLen(Q.tout - Q.tin)}) takes its place with the same ${L.renameFiles && Q.clip.title ? 'date and audio tracks, under the name "' + Q.clip.title + '"' : /\.(mp4|m4v|mov)$/i.test(Q.clip.path) ? 'file name, date and audio tracks' : 'date and audio tracks, as an .mp4 file'}.${inDraft(Q.clip.path) ? ' A draft uses this clip: its trim in there starts over.' : ''}`,
     ok: 'Replace',
   }))) return;
   const tab = Q.loaded, c = Q.clip;

@@ -10,7 +10,7 @@
 // From two clips on it saves itself as a draft (drafts.js) with every change, until it's exported.
 // Uses the page's shared helpers from app.js / library.js, like quicktrim.mjs.
 import { GpuPlayer } from './gpuplayer.mjs';
-import { cutPts, emptyFx } from './fx.mjs';
+import { cutPts, emptyFx, keptTracks } from './fx.mjs';
 
 const MOVE = 5; // pixels before a press on a tile becomes a drag
 const STEPS = 100; // undo steps
@@ -47,7 +47,7 @@ export function createJoin(ctx) {
   const isOpen = x => !!Q.info && cur() === x;
   const editOf = x => (x.edit !== undefined ? x.edit : fresh(x.clip).edit || null);
   // two saved edits, compared (what main adds to one, and the effects' pictures, don't count)
-  const sig = e => { if (!e) return ''; const { at, clip, twins, ...x } = e; return JSON.stringify(x, (k, v) => (k === 'png' || k === 'sig' ? undefined : v)); };
+  const sig = e => { if (!e) return ''; const { at, clip, twins, ...x } = e; return JSON.stringify(x, (k, v) => (k === 'png' || k === 'sig' ? undefined : (k === 'vtracks' || k === 'atracks') && Array.isArray(v) ? keptTracks(v) : v)); };
   function keepEdit(x, e) {
     if (x.edit === undefined && sig(e) === sig(fresh(x.clip).edit)) return;
     x.edit = e;
@@ -73,7 +73,7 @@ export function createJoin(ctx) {
   function hold() {
     freed = [];
     const want = joined() && Q.level === 'edit';
-    for (const p of [...held]) if (!want || !has(p)) { held.delete(p); if (!Q.clip || !samePathR(Q.clip.path, p)) freed.push(T.qtClose(p)); }
+    for (const p of [...held]) if (!want || !has(p)) { held.delete(p); metas.delete(p); if (!Q.clip || !samePathR(Q.clip.path, p)) freed.push(T.qtClose(p)); }
     if (want && !learning && J.items.some(x => !held.has(keyOf(x.clip.path)))) learning = learn().finally(() => { learning = null; });
   }
   async function know(p) {
@@ -89,7 +89,7 @@ export function createJoin(ctx) {
       const p = x.clip.path;
       held.add(keyOf(p));
       await know(p);
-      if (!holds(p) || !joined()) { held.delete(keyOf(p)); if (!Q.clip || !samePathR(Q.clip.path, p)) T.qtClose(p); } else ctx.redraw();
+      if (!holds(p) || !joined()) { held.delete(keyOf(p)); metas.delete(keyOf(p)); if (!Q.clip || !samePathR(Q.clip.path, p)) T.qtClose(p); } else ctx.redraw();
     }
   }
   const shape = f => ({ ...emptyFx(), ...f });
@@ -214,7 +214,9 @@ export function createJoin(ctx) {
   // that clip's size.
   async function forExport(items = J.items) {
     const out = [];
-    for (const x of items) if (!metas.get(keyOf(x.clip.path))) { await know(x.clip.path); if (!holds(x.clip.path) && !(Q.clip && samePathR(Q.clip.path, x.clip.path))) T.qtClose(x.clip.path); }
+    // (looked up again when the file isn't kept open: it can have been replaced by a shorter one since)
+    const asked = [...new Set(items.map(x => x.clip.path))].filter(p => !metas.get(keyOf(p)) || !held.has(keyOf(p)));
+    for (const p of asked) { await know(p); if (!holds(p) && !(Q.clip && samePathR(Q.clip.path, p))) T.qtClose(p); }
     const lay = place(items, true);
     for (const [i, x] of items.entries()) {
       const v = lay.list[i], on = carried(lay, i), mt = metas.get(keyOf(x.clip.path));
@@ -764,6 +766,8 @@ export function createJoin(ctx) {
       const items = r.items.flatMap(x => { const c = draftClip(x.path); return c ? [entry(c, draftEdit(x, c))] : []; });
       return { id: r.id, name: r.name, paths: items.map(x => x.clip.path), edits: await forExport(items) };
     },
+    // it was made from its card meanwhile
+    doneElsewhere: id => { if (J.rec && J.rec.id === id) J.rec.done = true; },
     // for main's qt-join: undefined is the clip as it's saved
     edits: () => J.items.map(x => x.edit),
     // the editor loads a clip: its place in the strip, if it has one
@@ -788,18 +792,26 @@ export function createJoin(ctx) {
       end();
       return left;
     },
-    moved: move => {
-      const same = J.rec && joined() && bodyOf() === J.rec.body;
+    moved: (move, from, to) => {
       for (const x of new Set([...J.items, ...J.was || []])) move(x.clip);
       if (J.rec) for (const l of J.rec.lost) move(l.part);
-      if (same) J.rec.body = bodyOf();
+      // (a new path is no change to what was saved)
+      if (J.rec && J.rec.body && joined()) {
+        const was = JSON.stringify(JSON.parse(J.rec.body).map(([p, e]) => [samePathR(p, from) ? to : p, e]));
+        if (was === bodyOf()) J.rec.body = was;
+      }
       if (J.items.length) render();
     },
     gone: under => {
+      if (!J.items.some(x => under(x.clip.path))) return;
+      if (joined()) { ctx.save(); store(); } // (a change from a moment ago)
       const was = J.items, rec = J.rec;
       J.items = was.filter(x => !under(x.clip.path));
-      if (J.items.length === was.length) return;
-      if (J.rec) for (const [i, p] of was.map(x => ({ path: x.clip.path, edit: plain(editOf(x)), dur: fresh(x.clip).duration || 0 })).entries()) if (under(p.path)) J.rec.lost.push({ i, part: p }); // (still shown in the draft, as missing)
+      if (rec) { // (still shown in the draft, as missing: each one's place counts all of them, those that were missing already too)
+        const all = was.map(x => ({ x, part: { path: x.clip.path, edit: plain(editOf(x)), dur: fresh(x.clip).duration || 0 } }));
+        for (const l of rec.lost) all.splice(Math.min(l.i, all.length), 0, { part: l.part });
+        rec.lost = all.flatMap((o, i) => (!o.x || under(o.part.path) ? [{ i, part: o.part }] : []));
+      }
       J.hist = []; J.future = []; J.snap = null; // (undo can't bring a deleted clip back in)
       if (!J.items.length) end(); else changed(); // (one left: see render)
       J.was = was; J.wasRec = rec;

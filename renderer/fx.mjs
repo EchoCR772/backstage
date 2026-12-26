@@ -49,6 +49,9 @@ const SNAP = 8;          // pixels
 const ZOOM_MIN = 0.1;    // the smallest zoom box: 10x, the most the export (ffmpeg's zoompan) can do
 const MIN_SPAN = 1;      // the most the timeline zooms in: this many seconds across
 
+// What's kept of the tracks: up to the last one that's hidden or muted. Edit's timeline adds plain ones as it's drawn, and
+// those aren't a change (undo went round in circles over them, and leaving Edit asked about nothing).
+export const keptTracks = list => { let n = list.length; while (n && !(list[n - 1] && (list[n - 1].hidden || list[n - 1].mute))) n--; return list.slice(0, n); };
 export const emptyFx = () => ({ crop: null, layers: [], sounds: [], vpts: {}, fades: {}, vtracks: [], atracks: [], cuts: {} });
 // volume at time t from points [[t, v], ...] (straight lines between them, flat outside)
 export function curveAt(pts, t) {
@@ -292,6 +295,13 @@ export function createFx(ctx) {
     F.fx.layers.push(l);
     return l;
   }
+  // the trim was moved to where everything is cut out: the trim counts, so what was cut out there is back
+  function uncover() {
+    if (!Q.info || !cutList().length || parts().some(p => p.b - p.a > 0.02)) return;
+    F.fx.layers = F.fx.layers.filter(l => l.type !== 'cut' || l.end <= Q.tin || l.start >= Q.tout);
+    bump(); renderAll(); ctx.trimmed();
+    ctx.status('What was cut out here is back: nothing else was left.', null, 5000);
+  }
   // the clip's parts between the cuts, inside the trim
   function parts() {
     const out = [];
@@ -456,7 +466,7 @@ export function createFx(ctx) {
     for (const [k, p] of Object.entries(f.vpts)) if (p && p.length) vpts[k] = p;
     const fades = {};
     for (const [k, v] of Object.entries(f.fades)) if (v) fades[k] = v;
-    return copy({ crop: f.crop, layers: f.layers, sounds: f.sounds, vpts, fades, vtracks: f.vtracks, atracks: f.atracks, cuts: f.cuts });
+    return copy({ crop: f.crop, layers: f.layers, sounds: f.sounds, vpts, fades, vtracks: keptTracks(f.vtracks), atracks: keptTracks(f.atracks), cuts: f.cuts });
   }
   // every volume curve on the clip's clock (added sounds keep theirs relative to where they start)
   function allPts() {
@@ -2139,6 +2149,19 @@ export function createFx(ctx) {
     audio: 'Click a sound to add it at the playhead, or drag it onto the timeline. Files can be dropped on the editor. Added sounds get their own tracks under the clip\'s sounds.',
     effects: 'Speed, freeze, zoom and blur are added at the playhead. Fades are half a second, picture and sound together; click one that\'s on for its settings.',
   };
+  // what changes the clip itself, dropped on one of several that isn't open: that one opens first
+  async function onto(opt, run) {
+    if (opt.t != null && F.st) {
+      const g = opt.t + F.st.off, x = clipAt(Math.max(0, g)).x;
+      if (openView().x !== x) {
+        seekAt(opt.t);
+        await arrived();
+        if (!F.on || !F.st || !openView() || openView().x !== x) return;
+        opt = { ...opt, t: g - F.st.off };
+      }
+    }
+    run(opt);
+  }
   function useAsset(id, opt = {}) {
     if (!Q.dur || Q.exporting) return;
     const [k, v] = id.split(':');
@@ -2146,7 +2169,7 @@ export function createFx(ctx) {
     else if (k === 'shape') addShape(v === 'rectf' ? 'rect' : v, v === 'rectf', opt);
     else if (k === 'file') pick(v);
     else if (k === 'snd') { if (F.recent && F.recent[+v]) addSound(F.recent[+v], opt.t); }
-    else if (k === 'fx') { if (v === 'speed') addSpeed(opt); else if (v === 'freeze') addFreeze(opt); else if (v === 'zoom') addZoom(opt); else if (v === 'blur') addBlur(opt); else tools[v](); }
+    else if (k === 'fx') { if (v === 'speed') onto(opt, addSpeed); else if (v === 'freeze') onto(opt, addFreeze); else if (v === 'zoom') onto(opt, addZoom); else if (v === 'blur') addBlur(opt); else tools[v](); }
     else if (k === 'fade') {
       // a fade (picture and sound together) is added and selected; one that's on is just selected,
       // to change it in its settings (Picture / Sound, length) or remove it
@@ -2559,7 +2582,7 @@ export function createFx(ctx) {
     // parts that are cut out: Trim draws and drags them. set: while one is dragged; done: let go.
     cutList, cutOut: (a, b) => { const l = cutOut(a, b); changed(); return l; }, putBack: id => remove(id), changed,
     setCut: (id, a, b) => { const l = find(id); if (l) { l.start = r4(a); l.end = r4(b); bump(); } },
-    clearCuts: () => { if (cutList().length) { F.fx.layers = F.fx.layers.filter(l => l.type !== 'cut'); changed(); } },
+    uncover, clearCuts: () => { if (cutList().length) { F.fx.layers = F.fx.layers.filter(l => l.type !== 'cut'); changed(); } },
     // several clips (join.mjs)
     live: () => F.fx, carriedSounds: () => F.carry.sounds, stitch: () => F.st, seekAt, nudge, arrived, moving: () => !!F.moving,
     ends: last => { if (!F.st || !F.on) return false; seekAt(last ? F.st.total - F.st.off - 1 / (Q.fps || 30) : -F.st.off); return true; },

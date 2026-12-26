@@ -200,8 +200,9 @@ async function makeDraft(r, dest, target) {
       x.size > discordBytes() && !target ? { text: 'Make It Fit', run: () => makeDraft(r, dest, discordBytes()), ms: 10000 } : null);
     return;
   }
-  const now = D.list.find(y => y.id === r.id);
-  if (now) saveDraft({ ...now, done: true });
+  // (opened and changed while it was made: then it's still a draft)
+  const now = D.list.find(y => y.id === r.id), what = y => JSON.stringify(y.items.map(i => [i.path, i.edit]));
+  if (now && what(now) === what(r)) { window.qtJoin.doneElsewhere(r.id); saveDraft({ ...now, done: true }); }
   libToast(`Exported ${x.out.split(/[\\/]/).pop()}.`, null, { text: 'Show in Folder', run: () => T.reveal(x.out) });
   loadLibrary();
   renderGrid(false, true);
