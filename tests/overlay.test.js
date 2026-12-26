@@ -77,7 +77,7 @@ const { launch, checker, openDiscordClip } = require('./helpers');
     await w.click('#qtcopymenu'); await w.waitForTimeout(200);
     check(await w.$eval('#ctxmenu', m => m.hidden), 'copy arrow closes on second click');
     await w.click('#qtsavemenu'); await w.waitForTimeout(200);
-    check(await w.$eval('#ctxmenu', m => m.innerText) === 'Export As...\nExport under 20 MB (Discord)\nExport Audio As...\nReplace Original', 'export arrow menu', await w.$eval('#ctxmenu', m => m.innerText));
+    check(await w.$eval('#ctxmenu', m => m.innerText) === 'Export As...\nExport under 20 MB (Discord)\nExport Audio As...\nExport for Soundboard (Discord)\nReplace Original', 'export arrow menu', await w.$eval('#ctxmenu', m => m.innerText));
     await w.keyboard.press('Escape'); await w.waitForTimeout(200);
     check(await w.$eval('#ctxmenu', m => m.hidden) && await w.$eval('#qt', q => q.classList.contains('on')), 'Escape closes the menu, not the editor');
 

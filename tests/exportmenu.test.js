@@ -12,11 +12,11 @@ const { launch, checker, openDiscordClip } = require('./helpers');
     await w.keyboard.press('Escape'); await wait(200);
     return m;
   };
-  const same = t => t.split(' ').every(x => /^([A-Z\d(]|under$|from$|to$)/.test(x));
+  const same = t => t.split(' ').every(x => /^([A-Z\d(]|under$|from$|to$|for$)/.test(x));
   try {
     await openDiscordClip(w);
     let save = await menu('qtsavemenu'), more = await menu('qtmore'), copy = await menu('qtcopymenu');
-    check(save.map(x => x.text).join('|') === 'Export As...|Export under 20 MB (Discord)|Export Audio As...|Replace Original', 'the names in the export menu', save.map(x => x.text));
+    check(save.map(x => x.text).join('|') === 'Export As...|Export under 20 MB (Discord)|Export Audio As...|Export for Soundboard (Discord)|Replace Original', 'the names in the export menu', save.map(x => x.text));
     check([...save, ...more, ...copy].every(x => same(x.text)), 'capitals are the same in all three menus', [...save, ...more, ...copy].map(x => x.text).filter(t => !same(t)));
     for (const [n, m] of [['export menu', save], ['clip menu', more]]) {
       const r = m.find(x => x.text === 'Replace Original');
@@ -25,7 +25,7 @@ const { launch, checker, openDiscordClip } = require('./helpers');
     }
     await w.evaluate(() => window.qtApi.seekTo(1)); await wait(200); await w.keyboard.press('i'); await wait(400);
     save = await menu('qtsavemenu'); more = await menu('qtmore');
-    check([save, more].every(m => { const r = m.find(x => x.text === 'Replace Original'); return r && !r.off && !r.hint; }), 'with a trim it can be used, without a hint', [save[3], more[more.length - 1]]);
+    check([save, more].every(m => { const r = m.find(x => x.text === 'Replace Original'); return r && !r.off && !r.hint; }), 'with a trim it can be used, without a hint', [save[save.length - 1], more[more.length - 1]]);
     check(errs.length === 0, 'no page errors', errs);
   } catch (e) { check(false, 'ran to the end', String(e.stack || e).slice(0, 600)); }
   await app.close();

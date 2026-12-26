@@ -1280,6 +1280,9 @@ function stopJob(job) {
   for (const c of job.kids) { try { c.kill(); } catch (e) { /* ignore */ } }
 }
 
+// Discord's soundboard takes an MP3 or Ogg of up to 5.2 seconds and 512 KB (its developer docs, Dec 2026). An MP3
+// comes out up to 0.05 s longer than what goes in; the size is never near the limit (5 s is about 125 KB).
+const SOUNDBOARD = 5.1;
 async function qtExport(o, job = state) {
   const { path: src, as, dest } = o;
   if (!allowed(src) || !fs.existsSync(src)) throw new Error("That clip isn't there anymore.");
@@ -1307,6 +1310,10 @@ async function qtExport(o, job = state) {
   const { info, start, end, sources: list, title, fx, speed } = j;
   if (!(end > start)) throw new Error('Invalid start/end.');
   const length = end - start, ext = audioOnly ? '.mp3' : '.mp4';
+  if (o.soundboard) {
+    const map = TimeMap.build((fx && fx.speeds) || [], speed, Math.max(end, info.duration || 0));
+    if (map.toOut(end) - map.toOut(start) > SOUNDBOARD + 0.01) throw new Error(`Discord's soundboard takes sounds up to 5.2 seconds. Trim it to ${SOUNDBOARD} or less.`);
+  }
   if (audioOnly && !list.length && !(fx && fx.sounds.length)) throw new Error((info.audio || []).length ? 'All the audio is muted, so there is nothing to export.' : 'This clip has no sound.');
   let out;
   if (dest === 'clipboard' || dest === 'temp') out = path.join(tempDir('copy'), outName(src, title) + ext);

@@ -1423,7 +1423,7 @@ const working = text => {
 // ---------- copy / export ----------
 // one from before the page started again (see the end of library.js)
 const leftRunning = () => { if (window.exportLeft) status('The export from before the restart is still running. Try again in a moment.', '', 5000); return window.exportLeft; };
-async function exportAs(as, dest, target) {
+async function exportAs(as, dest, target, soundboard) {
   if (!Q.loaded || !Q.info || Q.exporting || leftRunning()) return;
   if (D.job) { status('A draft is still being made. Try again in a moment.', '', 5000); return; } // (from its card)
   pause();
@@ -1434,7 +1434,7 @@ async function exportAs(as, dest, target) {
   await flushSave();
   // Copy Video is usually ready already; only show progress if it takes a moment
   const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Combining ${joined.length} clips...` : dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
-  const r = joined ? await T.qtJoin({ paths: joined, ...JN.rec(), edits: await JN.forExport(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
+  const r = joined ? await T.qtJoin({ paths: joined, ...JN.rec(), edits: await JN.forExport(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0, soundboard: !!soundboard });
   clearTimeout(slow);
   Q.exporting = false;
   $('qt').classList.remove('busy');
@@ -1448,7 +1448,7 @@ async function exportAs(as, dest, target) {
     done({ title: as === 'audio' ? 'Audio copied' : 'Copied', detail: `${file}  ·  ${fmtSize(r.size)}`,
       warn: r.size > discordBytes() && as !== 'audio' ? `Over ${discordSize()}: ${discordTier()[2]}.${target ? '' : ` Try Copy under ${discordSize()}.`}` : 'Paste into Discord with Ctrl+V.', ms: 9000 });
   } else {
-    done({ title: 'Exported', detail: `${file}  ·  ${fmtSize(r.size)}`, actions: [{ text: 'Show in folder', run: () => T.reveal(r.out) }], ms: 12000 });
+    done({ title: soundboard ? 'Sound exported' : 'Exported', warn: soundboard ? 'Add it in Discord: Server Settings > Soundboard.' : '', detail: `${file}  ·  ${fmtSize(r.size)}`, actions: [{ text: 'Show in folder', run: () => T.reveal(r.out) }], ms: soundboard ? 20000 : 12000 });
     if (L.data) L.dirty = true;
   }
 }
@@ -1518,6 +1518,12 @@ function markMenu(id) { $('ctxmenu').dataset.for = id; $(id).classList.add('open
 const trimmedNow = () => Q.tin > 0.01 || Q.tout < Q.dur - 0.01;
 // greyed out until there's a trim, and it says why
 const replaceItem = () => ({ icon: 'replace', text: 'Replace Original', run: replaceOriginal, cls: 'danger', disabled: !trimmedNow(), hint: trimmedNow() ? '' : 'Trim first' });
+// Discord's soundboard: an MP3 of up to 5.2 seconds (main makes sure too; 5.1 here because an MP3 comes out a bit longer)
+const SOUNDBOARD = 5.1;
+function soundboardItem() {
+  const m = FX.map(), fits = m.toOut(Q.tout) - m.toOut(Q.tin) <= SOUNDBOARD + 0.005;
+  return { icon: 'speaker', text: 'Export for Soundboard (Discord)', run: () => exportAs('audio', 'save', 0, true), disabled: !fits, hint: fits ? '' : `Trim to ${SOUNDBOARD} s first` };
+}
 function menuAbove(id, items) {
   const r = $(id).getBoundingClientRect();
   openMenu(r.right, r.top - 6, items, true);
@@ -1531,6 +1537,7 @@ $('qtsavemenu').onclick = e => {
     { icon: 'export', text: 'Export As...', run: () => exportAs('video', 'saveas') },
     { icon: 'export', text: `Export under ${discordSize()} (Discord)`, run: () => exportAs('video', 'save', discordBytes()) },
     { icon: 'music', text: 'Export Audio As...', run: () => exportAs('audio', 'saveas') },
+    ...(JN.on() ? [] : [soundboardItem()]),
     ...(JN.cur() ? [] : ['-', replaceItem()]),
   ]);
 };
