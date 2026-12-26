@@ -23,7 +23,7 @@ and pass what it returns as env `BACKSTAGE_QUIET`: that keeps the window below e
 screen too, without focus or sound, and leaves the clipboard alone.
 
 ## Tests
-- `overlay.test.js`: the editor end to end (open, play, click-to-pause, keyboard and typed trims, frame keys, transport buttons, playhead trapped, a row per person, mute, export video/audio with the confirmation, ready-made copy, menus, saved trim, rename from the title, card length, card copy).
+- `overlay.test.js`: the editor end to end (open, play, click-to-pause, keyboard and typed trims, frame keys, transport buttons, the playhead leaving the trim while paused, a row per person, mute, export video/audio with the confirmation, ready-made copy, menus, saved trim, rename from the title, card length, card copy).
 - `stopexport.test.js`: Cancel beside the percentage, and the question when leaving during an export (Home, the X, Back, another clip, closing the window): Keep Exporting carries on to a finished file, Stop and Leave leaves nothing behind.
 - `library.test.js`: card controls, right-click menu, rename, NEW badges, folder filter and games sidebar, tabs (next clip, Ctrl+Tab, back/forward), settings overlay, scrolling with 64 clips, refreshes keep the cards.
 - `export.test.js`: smart cut (exact frame count, length, clean decode), names on exports/copies, named hard links, drag-ready files, Replace original (tracks, Discord info, dates, name).
@@ -32,6 +32,7 @@ screen too, without focus or sound, and leaves the clipboard alone.
 - `leaving.test.js`: leaving a clip with back (mouse, arrow, Alt+Left) asks about unsaved changes in Edit, once; Trim saves as you go.
 - `cliplist.test.js`: the editor's clip list (compact cards, virtual scrolling, games filter it, back to top).
 - `keys.test.js`: going through clips with the keyboard, on a library made in tests/out (up and down, 1-4 and 0 with the Last row, keys pressed while the next clip is still opening, holding down, Del in Trim, Ctrl+C on the card under the mouse).
+- `longer.test.js`: I and O make a trim longer: the playhead leaves the trim while paused, not while playing or in full screen.
 - `encore.test.js`: Encore recordings (audio rows, badge, size preview, exports).
 - `searchclear.test.js`: the clear button in the search box above the cards.
 - `games.test.js`: finding a game (sidebar search and Recent / Alphabetical sort), Edit's tabs in the sidebar, the Clips tab's game picker, folding the panel, the timeline running under the sidebar.

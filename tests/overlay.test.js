@@ -1,4 +1,4 @@
-// The editor end to end: open, play, trim with keys and typed times, playhead stays inside the
+// The editor end to end: open, play, trim with keys and typed times, playhead leaves the
 // selection, a row per person, mute, export video/audio, copy (made ahead), menus, saved trim,
 // card length, card copy, transport buttons, click-to-pause, rename from the title.
 const fs = require('fs');
@@ -41,11 +41,12 @@ const { launch, checker, openDiscordClip } = require('./helpers');
     await w.click('#qttostart'); await w.waitForTimeout(200);
     check(await w.$eval('#qtcur', e => e.textContent) === '0:01.00', 'jump to trim start', await w.$eval('#qtcur', e => e.textContent));
 
-    // clicking left of the selection keeps the playhead at the selection start
+    // paused, clicking left of the selection takes the playhead there; Home brings it back
     await w.click('#qtfwd'); await w.waitForTimeout(200);
     const lane = await w.$eval('#qtlane', e => { const b = e.getBoundingClientRect(); return { x: b.x, y: b.y }; });
     await w.mouse.click(lane.x + 2, lane.y + 85); await w.waitForTimeout(300);
-    check(await w.$eval('#qtcur', e => e.textContent) === '0:01.00', 'playhead trapped in selection', await w.$eval('#qtcur', e => e.textContent));
+    check(/^0:00/.test(await w.$eval('#qtcur', e => e.textContent)) && await w.$eval('#qtlen', e => e.textContent) === '0:03.00', 'the playhead can leave the selection while paused', await w.$eval('#qtcur', e => e.textContent));
+    await w.keyboard.press('Home'); await w.waitForTimeout(200);
 
     // export with the game audio muted
     await w.click('.qt-amute >> nth=0'); await w.waitForTimeout(400);

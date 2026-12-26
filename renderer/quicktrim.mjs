@@ -746,8 +746,12 @@ const toggle = () => (Q.playing ? pause() : play());
 $('qtplay').onclick = toggle;
 $('etlplay').onclick = toggle;
 $('fsplay').onclick = toggle;
+// paused, the playhead can leave the trim (I and O then make it longer); playing stays inside it, and so does
+// full screen, which only shows the trim
+const roam = () => !Q.playing && !Q.wasPlaying && !FS.on;
+const inReach = t => (roam() ? qclamp(t, 0, Q.dur) : qclamp(t, Q.tin, Q.tout));
 function seekTo(t) {
-  Q.t = qclamp(t, Q.tin, Q.tout);
+  Q.t = inReach(t);
   if (Q.playing) { play(Q.t); return; }
   if (Q.player) Q.player.show(Q.t);
   if (Q.session) Q.session.seek(Q.t);
@@ -755,8 +759,8 @@ function seekTo(t) {
 const now = () => (Q.playing ? clock() : Q.t);
 // Trim's and Edit's transport bars have the same buttons
 $('qttostart').onclick = $('etltostart').onclick = () => seekTo(Q.tin);
-$('qtmarkin').onclick = $('etlmarkin').onclick = () => setIn(now());
-$('qtmarkout').onclick = $('etlmarkout').onclick = () => setOut(now());
+$('qtmarkin').onclick = $('etlmarkin').onclick = () => markIn(now());
+$('qtmarkout').onclick = $('etlmarkout').onclick = () => markOut(now());
 $('qtfback').onclick = $('etlfback').onclick = () => { pause(); seekTo(Q.t - 1 / Q.fps); };
 $('qtffwd').onclick = $('etlffwd').onclick = () => { pause(); seekTo(Q.t + 1 / Q.fps); };
 window.qtDropFile = (p, x, y) => (Q.info && !Q.exporting ? FX.dropFile(p, x, y) : null);
@@ -803,6 +807,7 @@ async function setFull(on) {
     // a picture tool (crop, draw...) ends and the selection goes, so only the picture shows
     for (let n = 0; n < 3 && FX.onKey({ key: 'Escape' }, 'escape'); n++) { /* again */ }
     $('fstitle').textContent = Q.clip ? clipTitle(Q.clip) : '';
+    if (!Q.playing) seekTo(Q.t); // inside the trim
   }
   document.body.classList.toggle('qtfull', on);
   fsWake();
@@ -871,8 +876,9 @@ function frame() {
   // fades in the preview: the picture over black
   const fd = FX.fades(), m = FX.map(), oa = m.toOut(Q.tin), oz = m.toOut(Q.tout), ot = m.toOut(Q.t);
   let vk = 1;
-  if (fd.vin) vk = Math.min(vk, qclamp((ot - oa) / fd.vin, 0, 1));
-  if (fd.vout) vk = Math.min(vk, qclamp((oz - ot) / fd.vout, 0, 1));
+  const cut = Q.t < Q.tin - 0.001 || Q.t > Q.tout + 0.001; // outside the trim nothing fades
+  if (fd.vin && !cut) vk = Math.min(vk, qclamp((ot - oa) / fd.vin, 0, 1));
+  if (fd.vout && !cut) vk = Math.min(vk, qclamp((oz - ot) / fd.vout, 0, 1));
   $('qtview').style.opacity = vk;
   $('qtframe').textContent = `frame ${Math.round(Q.t * Q.fps)}`;
   if (FS.on) fsFrame();
@@ -908,7 +914,7 @@ function dragTo(e) {
   const t = xToT(e);
   if (Q.drag === 'in') { Q.tin = qclamp(t, 0, Q.tout - 0.1); Q.t = Q.tin; if (Q.player) Q.player.show(Q.tin); drawWave(); }
   else if (Q.drag === 'out') { Q.tout = qclamp(t, Q.tin + 0.1, Q.dur); Q.t = Q.tout; if (Q.player) Q.player.show(Q.tout); drawWave(); }
-  else { Q.t = qclamp(t, Q.tin, Q.tout); if (Q.player) Q.player.show(Q.t); } // the playhead stays inside the selection
+  else { Q.t = inReach(t); if (Q.player) Q.player.show(Q.t); }
 }
 lane.addEventListener('pointerdown', e => {
   if (!Q.dur || e.button !== 0 || Q.exporting) return;
@@ -1016,6 +1022,9 @@ function drawSavedStrip(tab) {
 // ---------- trim ----------
 function setIn(t) { Q.tin = qclamp(t, 0, Q.tout - 0.1); seekTo(Q.tin); drawWave(); scheduleSave(); }
 function setOut(t) { Q.tout = qclamp(t, Q.tin + 0.1, Q.dur); if (Q.t > Q.tout) seekTo(Q.tout); drawWave(); scheduleSave(); }
+// the playhead past the other end: that end makes room (the end of the clip, or its start)
+function markIn(t) { if (t > Q.tout - 0.1) Q.tout = Q.dur; setIn(t); }
+function markOut(t) { if (t < Q.tin + 0.1) Q.tin = 0; setOut(t); }
 $('qtreset').onclick = () => { Q.tin = 0; Q.tout = Q.dur; seekTo(0); drawWave(); scheduleSave(); };
 // keep the last seconds of the clip (what a replay is saved for), 0 = the whole clip: a row under Speed and
 // the keys 1-4 and 0
@@ -1452,7 +1461,7 @@ const libClip = () => (L.data && L.data.clips.find(x => samePathR(x.path, Q.clip
 const favNow = () => !!libClip().fav;
 
 // ---------- shortcuts ----------
-const KEYS = () => [['↑  ↓', 'Previous / next clip'], ['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead'],
+const KEYS = () => [['↑  ↓', 'Previous / next clip'], ['Space', 'Play / pause'], ['I  O', 'Set start / end at the playhead (paused, it can leave the trim)'],
   ['1  2  3  4', `Trim: keep the last ${LAST.join(', ').replace(/, (\d+)$/, ' or $1')} seconds`], ['0', 'Trim: the whole clip'], ['Del', 'Trim: delete the clip'],
   ['E', 'Edit / back to Trim'], ['T G S A', 'Edit: text, picture, shape, add audio'], ['V  C', 'Edit: select / razor (cut)'], ['Del', 'Edit: delete the selected effect'], ['Ctrl+Z', 'Undo'], ['Ctrl+Shift+Z', 'Redo'], [',  .', 'One frame back / forward'], ['←  →', 'One frame (Shift = 1 second)'],
   ['J  L', `Back / forward ${skipSecs()} seconds`], ['Home  End', 'Jump to start / end of the trim'], ['F', 'Full screen (Esc leaves)'], ['F2', 'Rename'], ['Ctrl+C', 'Copy the trimmed clip'],
@@ -1518,8 +1527,8 @@ function onKey(e) {
   const frameStep = 1 / Q.fps;
   let handled = true;
   if (k === ' ') toggle();
-  else if (k === 'i') setIn(now());
-  else if (k === 'o') setOut(now());
+  else if (k === 'i') markIn(now());
+  else if (k === 'o') markOut(now());
   else if (k === 'arrowleft') { pause(); seekTo(Q.t - (e.shiftKey ? 1 : frameStep)); }
   else if (k === 'arrowright') { pause(); seekTo(Q.t + (e.shiftKey ? 1 : frameStep)); }
   else if (k === ',') { pause(); seekTo(Q.t - frameStep); }
