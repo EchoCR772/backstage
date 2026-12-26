@@ -1201,7 +1201,7 @@ body.qtfull .qt-stage.fsidle .qt-fsbar{opacity:0;pointer-events:none}
 #libgrid:not(.selecting) .clip:hover .hbar,#libgrid .clip.scrubbing .hbar{opacity:1}
 #libgrid .cbtns{position:absolute;right:12px;top:7px;display:flex;gap:6px}
 #libgrid .hbtn{width:32px;height:26px;padding:0}
-#libgrid:not(.selecting) .clip:hover .cbtns,#libgrid:not(.selecting) .clip:hover .trk,#libgrid .clip.scrubbing .trk{pointer-events:auto}
+#libgrid:not(.selecting) .clip:hover .cbtns,#libgrid:not(.selecting) .clip.canseek:hover .trk,#libgrid.nohover:not(.selecting) .clip:hover .trk,#libgrid .clip.scrubbing .trk{pointer-events:auto}
 /* the buttons' icons, each sized so they all look equally big (the drawings fill their 24 units differently) */
 #libgrid .clip :is(.cbtn,.hbtn) .ico{width:var(--i);height:var(--i);flex:none}
 #libgrid .cfav{--i:20px}

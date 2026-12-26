@@ -1587,9 +1587,10 @@ function card(c, wave) {
   bottom.append(subrow, h('div', 'cfile')); // the actual file name, on every card
   const hb = h('div', 'hbar');
   const trk = h('div', 'trk'); trk.append(h('div', 'hov'), h('div', 'fill'));
-  trk.addEventListener('pointerdown', e => { e.stopPropagation(); if (e.button === 0) seekPreview(el, el._clip, e); });
+  let early = false; // pressed as the bar came up: that's a press on the card
+  trk.addEventListener('pointerdown', e => { early = barJustUp(); if (early) return; e.stopPropagation(); if (e.button === 0) seekPreview(el, el._clip, e); });
   trk.addEventListener('pointermove', e => barPicture(el, el._clip, e.clientX));
-  trk.onclick = e => e.stopPropagation();
+  trk.onclick = e => { if (!early) e.stopPropagation(); };
   const btns = h('div', 'cbtns');
   const edit = h('button', 'hbtn'); edit.append(icoSpan('scissors')); edit.title = 'Trim';
   edit.onclick = e => { e.stopPropagation(); openClip(el._clip, el); };
@@ -1612,7 +1613,7 @@ function card(c, wave) {
   el.addEventListener('contextmenu', e => { e.preventDefault(); showMenu(e.clientX, e.clientY, el._clip, el); });
   el.addEventListener('mouseenter', () => { schedulePreview(el, el._clip); readyDrag(el._clip, 250); silenceFirst(el._clip); });
   el.addEventListener('mouseleave', () => { if (preview.menu !== el) { if (preview.el === el && !preview.dragging) stopPreview(); else if (bar.el === el && !preview.dragging) dropBar(); clearTimeout(preview.timer); } clearTimeout(dragTimer); });
-  el.addEventListener('pointerdown', e => { if (e.button === 0) readyDrag(el._clip, 0); });
+  el.addEventListener('pointerdown', e => { if (e.button === 0) { cardDown = true; readyDrag(el._clip, 0); } });
   el.addEventListener('dragstart', e => (onBar ? e.preventDefault() : dragOut(e, el._clip))); // (dragging the seek bar isn't dragging the file)
   thumbObs.observe(el);
   return el;
@@ -1719,6 +1720,7 @@ function dragEarly(e, c, card) {
 }
 function dragOut(e, c) {
   e.preventDefault();
+  cardDown = false; // (the drag keeps the release to itself)
   if (earlyDrag) return;
   stopPreview();
   const card = e.currentTarget && e.currentTarget.classList && e.currentTarget.classList.contains('clip') ? e.currentTarget : null;
@@ -2042,6 +2044,7 @@ function startPreview(el, c) {
     vid.playbackRate = trimOf(c) ? trimOf(c).s : 1; // and plays at the clip's speed
   }, { once: true });
   vid.addEventListener('play', () => riseSound(vid), { once: true }); // (also when the seek bar starts it)
+  const shown = () => { vid.classList.add('on'); barUp(el, vid); };
   let started = false;
   const go = () => {
     if (started || preview.video !== vid || preview.dragging) return;
@@ -2049,9 +2052,9 @@ function startPreview(el, c) {
     vid.play().catch(() => { /* ignore */ });
     if (vid.requestVideoFrameCallback) {
       let frames = 0;
-      const seen = () => { if (preview.video !== vid) return; if (++frames >= 3) vid.classList.add('on'); else vid.requestVideoFrameCallback(seen); };
+      const seen = () => { if (preview.video !== vid) return; if (++frames >= 3) shown(); else vid.requestVideoFrameCallback(seen); };
       vid.requestVideoFrameCallback(seen);
-    } else vid.addEventListener('playing', () => setTimeout(() => vid.classList.add('on'), 120), { once: true });
+    } else vid.addEventListener('playing', () => setTimeout(shown, 120), { once: true });
   };
   vid.addEventListener('canplaythrough', go);
   // some files never report "can play through" (long recordings on a slow drive); don't wait forever
@@ -2128,8 +2131,22 @@ window.addEventListener('focus', () => { if (preview.video) preview.video.muted 
 // comes up into the video when the mouse is near it, with a small picture and the time of the moment under
 // the mouse. While it's held that picture fills the video, and the clip jumps once, when it's let go.
 let onBar = false; // the mouse went down on a seek bar
-window.addEventListener('pointerup', () => { onBar = false; }, true);
-window.addEventListener('pointercancel', () => { onBar = false; }, true);
+let cardDown = false; // the mouse is down on a card
+let barAt = 0; // when the bar of the playing card began to take the mouse
+window.addEventListener('pointerup', () => { onBar = false; cardDown = false; }, true);
+window.addEventListener('pointercancel', () => { onBar = false; cardDown = false; }, true);
+// The bar only comes up, and takes the mouse, once the card's video shows (.canseek): until then that part of
+// the card drags or opens the clip like the rest. Not in the middle of a press either.
+function barUp(el, vid) {
+  if (preview.video !== vid || L.hoverPlay === false || el.classList.contains('canseek')) return; // (hover previews off: the bar is always there)
+  if (cardDown) { setTimeout(barUp, 50, el, vid); return; }
+  el.classList.add('canseek');
+  barAt = performance.now();
+  const trk = el.querySelector('.trk');
+  if (document.elementFromPoint(mouseAt.x, mouseAt.y) === trk) barPicture(el, el._clip, mouseAt.x); // the mouse was waiting there
+}
+// a press this soon after was meant for the card: nobody reacts that fast
+const barJustUp = () => performance.now() - barAt < 300;
 const PV_W = 132, BAR_IN = 12; // the picture's width, and how far the raised bar is from the sides (style.css)
 const bar = { el: null, box: null, video: null, want: null, busy: false };
 function barPicture(el, c, x) {
@@ -2195,7 +2212,7 @@ function seekPreview(el, c, e) {
 function stopPreview() {
   clearTimeout(preview.timer);
   dropBar();
-  if (preview.el) preview.el.classList.remove('pvkeep');
+  if (preview.el) preview.el.classList.remove('pvkeep', 'canseek');
   const vid = preview.video;
   if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); vid.remove(); }
   preview.el = preview.video = null;

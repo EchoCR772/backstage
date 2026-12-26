@@ -50,13 +50,14 @@ const { check, done } = checker('cardsound');
     });
     check(rise[0] < 0.2 && Math.abs(rise[rise.length - 1] - 0.64) < 0.001 && rise.every((x, i) => !i || x >= rise[i - 1]) && new Set(rise).size > 5, 'the sound rises to its level', rise.map(x => +x.toFixed(2)));
 
-    // the seek bar pressed before the card has started: the sound comes with it
+    // let go of the seek bar: the card plays on with its sound
     await away();
     const bar = await w.$eval(second, e => { const r = e.querySelector('.hbar .trk').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
-    await w.mouse.move(bar.x, bar.y); await w.mouse.down();
-    check(await w.evaluate(() => !!preview.dragging), 'the seek bar is held at once');
-    await w.waitForTimeout(100); await w.mouse.up(); await w.waitForTimeout(300);
-    check(((await playing()) || {}).vol > 0, 'pressing the seek bar at once still brings the sound up', await playing());
+    await w.mouse.move(bar.x, bar.y); await w.waitForFunction(() => document.querySelector('#libgrid .clip.canseek') && performance.now() - barAt > 400, null, { timeout: 5000 });
+    await w.mouse.down();
+    check(await w.evaluate(() => !!preview.dragging), 'the seek bar is held');
+    await w.waitForTimeout(100); await w.mouse.up(); await w.waitForTimeout(700);
+    check(Math.abs(((await playing()) || {}).vol - 0.64) < 0.01, 'let go of the seek bar, the card plays on at its level', await playing());
 
     // dragging the slider with the mouse leaves the keys alone
     const sl = await w.$eval('#cardvol', e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y + r.height / 2, w: r.width }; });

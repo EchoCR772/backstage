@@ -69,6 +69,43 @@ const { check, done } = checker('carddrag');
     s = await state();
     check((await drags()).length === 2 && !s.open && !s.early, 'and nothing is dragged or opened after', s);
 
+    // the seek bar only comes up, and takes the mouse, once the video shows
+    const spot = await w.$eval('#libgrid .clip', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: e.querySelector('.cbottom').getBoundingClientRect().top - 12 }; });
+    const bar = () => w.$eval('#libgrid .clip', e => ({ up: e.querySelector('.trk').getBoundingClientRect().left - e.getBoundingClientRect().left > 8, pic: !!e.querySelector('.pv'), scrub: e.classList.contains('scrubbing'), on: !!e.querySelector(':scope > video.on') }));
+    const onto = async () => { await w.mouse.move(700, 15); await w.waitForTimeout(200); await w.mouse.move(spot.x, spot.y); };
+    const pull = async () => { await w.mouse.move(spot.x + 12, spot.y - 6); await w.mouse.move(spot.x + 80, spot.y - 60, { steps: 4 }); await w.waitForTimeout(200); };
+    const letGo = async () => { await w.mouse.move(700, 15); await w.mouse.up(); await w.waitForTimeout(200); };
+    await w.evaluate(() => T.dragPrepare(L.data.clips[0].path)); // (made, so the drags below start at once)
+    const n = async () => (await drags()).length;
+    let had = await n();
+    await onto(); let b = await bar();
+    check(!b.up && !b.pic && !b.on, 'the bar stays down until the video plays', b);
+    await w.mouse.down(); await pull(); b = await bar();
+    check(await n() === had + 1 && !b.scrub, 'a drag from there before it plays takes the clip', { b, drags: await n() - had });
+    await letGo(); had = await n();
+
+    await onto(); await w.mouse.down();
+    const played = await w.waitForFunction(() => document.querySelector('#libgrid .clip > video.on'), null, { timeout: 5000 }).then(() => true, () => false);
+    await w.waitForTimeout(200); b = await bar();
+    check(played && !b.up, 'pressed before it plays: the bar does not come up under the press', b);
+    await pull(); b = await bar();
+    check(await n() === had + 1 && !b.scrub, 'and the drag still takes the clip', { b, drags: await n() - had });
+    await letGo(); had = await n();
+
+    await onto(); await w.waitForSelector('#libgrid .clip.canseek', { timeout: 5000 }); await w.waitForTimeout(150);
+    b = await bar();
+    check(b.up && b.pic, 'once it plays the bar comes up under a waiting mouse, with its picture', b);
+    await w.evaluate(() => { barAt = performance.now(); }); // as if it had only just come up, however slow this machine is
+    await w.mouse.down(); await pull(); b = await bar();
+    check(await n() === had + 1 && !b.scrub, 'pressed just as it comes up, the clip is dragged', { b, drags: await n() - had });
+    await letGo(); had = await n();
+
+    await onto(); await w.waitForSelector('#libgrid .clip.canseek', { timeout: 5000 }); await w.waitForTimeout(500);
+    await w.mouse.down(); await pull(); b = await bar();
+    check(await n() === had && b.scrub, 'after that it seeks, and drags nothing', { b, drags: await n() - had });
+    await w.mouse.up(); await w.waitForTimeout(200);
+    check(!(await state()).open, 'letting go of the bar opens nothing');
+
     // the page still works as before
     await w.mouse.move(700, 15); await w.mouse.move(card.x + 120, card.y + 60);
     check(await w.waitForFunction(() => preview.video && !preview.video.paused, null, { timeout: 5000 }).then(() => true, () => false), 'cards play again');
