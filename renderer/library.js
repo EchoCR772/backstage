@@ -582,8 +582,8 @@ function libEmpty(text, withButton) {
   const d = h('div', 'libempty');
   d.append(h('div', '', text));
   if (withButton) {
-    const b = h('button', 'btn'); b.append(icoSpan('gear'), document.createTextNode('Open Settings'));
-    b.onclick = () => openSettings();
+    const b = h('button', 'btn primary'); b.append(icoSpan('plus'), document.createTextNode('Add Folder'));
+    b.onclick = async () => folderAdded(await T.libAddFolder());
     d.append(b);
   }
   box.append(d);
@@ -1207,8 +1207,9 @@ function renderGrid(resetScroll, update) {
   // refresh keeps the cards whose clip hasn't changed, so nothing blinks
   if (!update) { V.els.clear(); box.replaceChildren(); }
   else for (const [p, el] of V.els) { const c = L.list.find(x => x.path === p); if (!c || thumbStamp(el._clip) !== thumbStamp(c)) { if (preview.el === el) stopPreview(); el.remove(); V.els.delete(p); } else refreshCard(el, c); }
-  if (!d.folders.some(x => !x.missing)) return libEmpty("Couldn't find a clips folder. Add the folder your clips are saved in.", true);
-  if (!d.clips.length) return libEmpty('No clips in your folders yet.', true);
+  if (!d.folders.length) return libEmpty('No clips yet. Add the folder your recorder saves to, or drop it here.', true);
+  if (!d.folders.some(x => !x.missing)) return libEmpty(d.folders.length > 1 ? "Your clip folders can't be found. If they're on another drive, check that it's connected." : "Your clip folder can't be found. If it's on another drive, check that it's connected.", true);
+  if (!d.clips.length) return libEmpty('No clips in your folders yet. If your recorder saves somewhere else, add that folder or drop it here.', true);
   if (!L.list.length) return libEmpty(L.q ? `No clips match "${L.q}".` : 'No clips here.');
   box.querySelector('.libempty')?.remove();
   V.fresh = !update; V.t0 = performance.now(); V.waved = 0;

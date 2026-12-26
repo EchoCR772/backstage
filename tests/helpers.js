@@ -94,9 +94,10 @@ function placeWindow(ud) {
   return desktop;
 }
 
+// first: what shows once the library is there ('.libempty' for one without clips)
 // args: more for Electron itself (['-r', script]); env: more for its environment
 // ownExports false: exports go next to their clip, as in the real app (copy the library to tests/out first)
-async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = false, ownExports = true, args = [], env = {} } = {}) {
+async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = false, ownExports = true, first = '.clip', args = [], env = {} } = {}) {
   const ud = path.join(OUT, 'profile-' + name);
   const ex = path.join(OUT, 'exports-' + name);
   if (!keepProfile) fs.rmSync(ud, { recursive: true, force: true });
@@ -123,7 +124,7 @@ async function launch({ name = 'run', library = LIB, gpu = false, keepProfile = 
   // closing at the end never stops on the editor's unsaved-changes question
   const close = app.close.bind(app);
   app.close = async () => { await w.evaluate(() => { window.qtDirty = () => false; }).catch(() => {}); return close(); };
-  await w.waitForSelector('.clip', { timeout: 20000 });
+  await w.waitForSelector(first, { timeout: 20000 });
   await w.waitForTimeout(1200);
   return { app, w, errs, ud, ex };
 }

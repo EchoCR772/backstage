@@ -3129,7 +3129,7 @@ ipcMain.handle('lib-add-folder', wrap(async () => {
   });
   if (r.canceled || !r.filePaths[0]) return { changed: false };
   const p = r.filePaths[0];
-  if (cur.some(f => samePath(f.path, p))) return { changed: false };
+  if (cur.some(f => samePath(f.path, p))) return { changed: false, already: true };
   await setFolders([...cur.map(f => f.path), p]);
   return { changed: true, added: p };
 }));
