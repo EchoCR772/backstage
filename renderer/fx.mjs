@@ -36,9 +36,9 @@ const r4 = v => Math.round(v * 10000) / 10000;
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
 
-export const COLORS = { cut: '#c9c8d0', speed: '#2dd4bf', zoom: '#f0b232', text: '#7c8cff', image: '#3dbb6e', shape: '#b5d84b', blur: '#2fb4ff', draw: '#ff8f45', sound: '#a970ff' };
-const NAMES = { cut: 'Cut', speed: 'Speed', zoom: 'Zoom', text: 'Text', image: 'Picture', shape: 'Shape', blur: 'Blur', draw: 'Drawing', sound: 'Audio' };
-const ICON = { cut: 'scissors', speed: 'speed', zoom: 'zoom', text: 'text', image: 'image', shape: 'shape', blur: 'blur', draw: 'draw', sound: 'music' };
+export const COLORS = { cut: '#c9c8d0', freeze: '#8fd6ff', speed: '#2dd4bf', zoom: '#f0b232', text: '#7c8cff', image: '#3dbb6e', shape: '#b5d84b', blur: '#2fb4ff', draw: '#ff8f45', sound: '#a970ff' };
+const NAMES = { cut: 'Cut', freeze: 'Freeze', speed: 'Speed', zoom: 'Zoom', text: 'Text', image: 'Picture', shape: 'Shape', blur: 'Blur', draw: 'Drawing', sound: 'Audio' };
+const ICON = { cut: 'scissors', freeze: 'freeze', speed: 'speed', zoom: 'zoom', text: 'text', image: 'image', shape: 'shape', blur: 'blur', draw: 'draw', sound: 'music' };
 const OVER = new Set(['text', 'image', 'shape', 'draw']);
 const SWATCHES = ['#ffffff', '#000000', '#f23f43', '#f0b232', '#23a55a', '#00a8fc', '#5865f2', '#eb459e'];
 // crop shapes: [value, label]; 'orig' = the clip's own shape (for resizing without changing it)
@@ -190,7 +190,7 @@ function boxOf(l, aspect) {
   return { x: 0, y: 0, w: 1, h: 1 };
 }
 const inBox = (p, b, pad = 0) => p.x >= b.x - pad && p.x <= b.x + b.w + pad && p.y >= b.y - pad && p.y <= b.y + b.h + pad;
-const labelOf = l => (l.type === 'cut' ? '' : l.type === 'speed' ? `${l.rate}×${l.mute ? ', muted' : ''}` : l.type === 'text' ? (String(l.text || '').split('\n')[0] || 'Text') : l.type === 'image' ? l.name || 'Picture'
+const labelOf = l => (l.type === 'cut' ? '' : l.type === 'freeze' ? `Freeze ${+l.len.toFixed(1)} s` : l.type === 'speed' ? `${l.rate}×${l.mute ? ', muted' : ''}` : l.type === 'text' ? (String(l.text || '').split('\n')[0] || 'Text') : l.type === 'image' ? l.name || 'Picture'
   : l.type === 'shape' ? (SHAPES.find(s => s[0] === l.shape) || [0, 'Shape'])[1] : l.name || NAMES[l.type]);
 
 export function createFx(ctx) {
@@ -224,11 +224,11 @@ export function createFx(ctx) {
   // zooms live on V1 (the clip), the other layers on the layer tracks
   // a piece's kind is its row ('p:<row key>'): pieces only move along their own row
   // speed parts live on V1 too (their own band, under the zooms)
-  const kindOf = x => (isPiece(x) ? 'p:' + x.ckey : isSound(x) ? 'a' : x.type === 'zoom' ? 'z' : x.type === 'speed' ? 'sp' : x.type === 'cut' ? 'ct' : 'v');
+  const kindOf = x => (isPiece(x) ? 'p:' + x.ckey : isSound(x) ? 'a' : x.type === 'zoom' ? 'z' : x.type === 'speed' ? 'sp' : x.type === 'cut' ? 'ct' : x.type === 'freeze' ? 'fz' : 'v');
   const onV1 = l => l.type === 'zoom' || TimeMap.TYPES.includes(l.type);
   const pool = kind => (kind.startsWith('p:') ? (cutOf(kind.slice(2)) || { pieces: [] }).pieces
     : kind === 'a' ? F.fx.sounds : kind === 'z' ? F.fx.layers.filter(l => l.type === 'zoom')
-      : kind === 'sp' ? F.fx.layers.filter(l => l.type === 'speed') : kind === 'ct' ? cutList() : F.fx.layers.filter(l => !onV1(l)));
+      : kind === 'sp' ? F.fx.layers.filter(l => l.type === 'speed') : kind === 'ct' ? cutList() : kind === 'fz' ? F.fx.layers.filter(l => l.type === 'freeze') : F.fx.layers.filter(l => !onV1(l)));
   const vHidden = l => !!l.hidden || (!onV1(l) && !!(F.fx.vtracks[l.track || 0] && F.fx.vtracks[l.track || 0].hidden));
 
   // ---------- the timeline's own time ----------
@@ -269,7 +269,7 @@ export function createFx(ctx) {
   const toTl = (x, t) => (clipKind(x) ? M().toOut(t) : t);
   const nowIn = x => (clipKind(x) ? Q.t : M().toOut(Q.t));
   const seekOwn = (x, t) => (clipKind(x) ? ctx.seekTo(t) : seekAt(t));
-  const ownTime = kind => ['z', 'sp', 'ct'].includes(kind) || kind.startsWith('p:');
+  const ownTime = kind => ['z', 'sp', 'ct', 'fz'].includes(kind) || kind.startsWith('p:');
   const limit = kind => (ownTime(kind) ? Q.dur : F.st ? F.st.total - F.st.off : M().outDur);
   const lowest = kind => (F.st && !ownTime(kind) ? -F.st.off : 0);
   const phT = () => (F.ghost != null && F.st ? F.ghost - F.st.off : M().toOut(Q.t));
@@ -754,7 +754,7 @@ export function createFx(ctx) {
     if (!l || l.type !== 'draw') {
       const t = phT(); // (drawings are on the timeline, like text)
       l = F.fx.layers.find(x => x.type === 'draw' && t >= x.start && t < x.end && !vHidden(x));
-      if (!l) { l = place({ id: uid(), type: 'draw', ...whole(), strokes: [] }); F.fx.layers.push(l); }
+      if (!l) { l = place({ id: uid(), type: 'draw', ...(onFreeze() || whole()), strokes: [] }); F.fx.layers.push(l); }
     }
     F.sel = l.id; F.tool = 'draw';
     changed();
@@ -810,7 +810,7 @@ export function createFx(ctx) {
 
   // ---------- tracks: placing things without overlaps ----------
   const onTrack = (kind, i, skip) => {
-    if (!F.st || ownTime(kind)) return pool(kind).filter(x => (kind === 'z' || kind === 'sp' || kind === 'ct' || (x.track | 0) === i) && x.id !== skip).map(x => ({ id: x.id, ...span(x) }));
+    if (!F.st || ownTime(kind)) return pool(kind).filter(x => (kind === 'z' || kind === 'sp' || kind === 'ct' || kind === 'fz' || (x.track | 0) === i) && x.id !== skip).map(x => ({ id: x.id, ...span(x) }));
     return F.st.list.flatMap(v => itemsOf(v, kind).filter(x => (x.track | 0) === i && x.id !== skip).map(x => ({ id: x.id, ...shows(x, v) }))).filter(o => o.end > o.start + 1e-6);
   };
   const itemsOf = (v, kind) => (kind === 'a' ? v.fx.sounds : v.fx.layers.filter(l => !onV1(l)));
@@ -865,6 +865,7 @@ export function createFx(ctx) {
   // clip: in clip time (V1's zooms and speed parts), else timeline time
   function here(len = 3, clip = false) {
     const m = M(), a = clip ? Q.tin : m.toOut(Q.tin), b = clip ? Q.tout : m.toOut(Q.tout), p = clip ? Q.t : m.toOut(Q.t);
+    if (!clip && onFreeze()) return onFreeze();
     // (over several clips it can run on past this one's end)
     if (F.st && !clip) { const s = clamp(p, a, Math.max(a, b - 0.05)); return { start: s, end: Math.min(limit('v'), s + len) }; }
     const d = Math.min(len, Math.max(0.1, b - a)), s = clamp(p, a, Math.max(a, b - d));
@@ -884,6 +885,60 @@ export function createFx(ctx) {
   }
   // a speed part: half speed by default, its sound at its own pitch
   function addSpeed(opt) { add({ id: uid(), type: 'speed', ...here(2, true), rate: 0.5, mute: false, ease: true }, opt); }
+  // ---------- freezes ----------
+  // { type: 'freeze', start, end, len }: the picture stands still for `len` seconds. start..end (clip time) is a sliver
+  // inside the frame it stands on (see timemap.js), so its block on V1 is as wide as it lasts.
+  const SLIVER = 0.002;
+  // the freeze the playhead is on, as a stretch of the timeline: text, shapes and drawings added there last as long
+  function onFreeze() {
+    const x = F.fx.layers.find(l => l.type === 'freeze' && Q.t >= l.start - 1e-6 && Q.t < l.end), m = M();
+    return x ? { start: m.toOut(x.start), end: m.toOut(x.end) } : null;
+  }
+  // what was put on a freeze (it starts and ends with it) goes along when that moves or lasts longer
+  const riders = x => { const m = M(), a = m.toOut(x.start), z = m.toOut(x.end); return F.fx.layers.filter(l => !onV1(l) && Math.abs(l.start - a) < 0.02 && Math.abs(l.end - z) < 0.02); };
+  function carryAlong(x, list) { const m = M(); for (const l of list) { l.start = m.toOut(x.start); l.end = m.toOut(x.end); } }
+  // onto the frame that shows at clip time t
+  async function onFrame(x, t) {
+    const step = 1 / (Q.fps || 30), p = Q.player, f = (p && p.frameAt && await p.frameAt(t)) || { t: Math.floor(t / step + 0.01) * step, len: step };
+    const len = Math.min(f.len || step, step), w = Math.min(SLIVER, len * 0.4);
+    x.start = Math.max(0, f.t) + len * 0.3;
+    // (another one on the same frame: right after it)
+    for (const y of pool('fz').sort((a, b) => a.start - b.start)) if (y !== x && x.start < y.end && x.start + w > y.start) x.start = y.end + 1e-5;
+    x.end = x.start + w;
+  }
+  async function addFreeze(opt = {}) {
+    const last = Q.tout - 1 / (Q.fps || 30), gen = Q.gen;
+    ctx.pause();
+    const x = { id: uid(), type: 'freeze', track: 0, start: 0, end: 0, len: 1 };
+    await onFrame(x, clamp(opt.t != null ? M().toClip(opt.t) : Q.t, Q.tin, Math.max(Q.tin, last)));
+    if (gen !== Q.gen) return;
+    F.fx.layers.push(x); F.sel = x.id; F.tool = null;
+    changed();
+    ctx.seekTo(x.start);
+  }
+  function setFreeze(x, len) { const on = riders(x); x.len = len; bump(); carryAlong(x, on); }
+  function freezeMove(e, d) {
+    const x = d.x, X = snapT(xToT(e), e, x.id);
+    if (!d.moved && Math.abs(xToT(e) - d.x0) < vspan() * 3 / laneRect().width) return;
+    if (!d.moved) { d.moved = true; d.on = riders(x); }
+    if (d.g === 'e') x.len = clamp(Math.round((X - M().toOut(x.start)) * 100) / 100, 0.1, 30);
+    else {
+      // the picture shows the frame it would stand on
+      const w = x.end - x.start, t = clamp(d.without.toClip(snapT(xToT(e) - d.grab, e, x.id)), Q.tin, Q.tout - 1 / (Q.fps || 30));
+      x.start = t; x.end = t + w;
+      ctx.trimMove(t);
+    }
+    bump(); carryAlong(x, d.on); queueTracks(); renderProps();
+  }
+  async function freezeDone(d) {
+    const x = d.x, gen = Q.gen;
+    if (d.g !== 'e') { await onFrame(x, x.start); if (gen !== Q.gen) return; }
+    bump(); carryAlong(x, d.on);
+    for (const l of d.on) if (!free('v', l.track | 0, l.start, l.end - l.start, l.id)) place(l);
+    if (F.fx.sounds.length) await ctx.audioChanged();
+    changed();
+    if (d.g !== 'e') ctx.seekTo(x.start);
+  }
   function addZoom(opt) { add({ id: uid(), type: 'zoom', ...here(3, true), box: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 }, ein: 0.3, eout: 0.3 }, opt); }
   const TEXTS = {
     title: { text: 'Title', y: 0.2, size: 0.11, color: '#ffffff', bold: true, style: 'outline' },
@@ -1291,7 +1346,7 @@ export function createFx(ctx) {
     const offOf = sound ? x.mute || (v.fx.atracks[x.track | 0] || {}).mute : x.hidden || (!onV1(x) && (v.fx.vtracks[x.track | 0] || {}).hidden);
     // where a time of the item falls inside its block (0..1)
     const at01 = t => (toHere(t) - a) / tw;
-    const b = h('div', 'trk-b' + (type === 'zoom' ? ' zb' : type === 'speed' ? ' spb' : '') + (F.sel === x.id ? ' sel' : '') + (offOf ? ' off' : ''));
+    const b = h('div', 'trk-b' + (type === 'zoom' ? ' zb' : type === 'speed' ? ' spb' : type === 'freeze' ? ' spb fzb' : '') + (F.sel === x.id ? ' sel' : '') + (offOf ? ' off' : ''));
     b.style.left = pct(a) + '%'; b.style.width = Math.max(0.2, wpct(z - a)) + '%';
     b.style.setProperty('--c', COLORS[type]);
     b.dataset.id = x.id;
@@ -1301,7 +1356,7 @@ export function createFx(ctx) {
       if (keep) { const l = Math.max(0, (v.a + v.d - a) / tw), r = Math.max(0, (z - v.b - v.d) / tw); if (l || r) b.style.clipPath = `inset(0 ${r * 100}% 0 ${l * 100}%)`; }
     }
     b.title = type === 'speed'
-      ? `Speed ${x.rate}×`
+      ? `Speed ${x.rate}×` : type === 'freeze' ? labelOf(x)
       : `${NAMES[type]}: ${labelOf(x)} (${fmt(inAll(a))} to ${fmt(inAll(z))})`;
     b.append(h('span', 'trk-label', labelOf(x)), edgeGrip('s'), edgeGrip('e'));
     if (type === 'zoom') {
@@ -1765,6 +1820,11 @@ export function createFx(ctx) {
         without: buildMap(F.fx.layers.filter(l => l !== x)), grab: xToT(e) - M().toOut(x.start) };
       return;
     }
+    if (x.type === 'freeze') {
+      ctx.seekTo(x.start);
+      F.drag = { tl: true, freeze: true, g: g === 'e' ? 'e' : 'move', x, moved: false, x0: xToT(e), without: buildMap(F.fx.layers.filter(l => l !== x)), grab: xToT(e) - M().toOut(x.start) };
+      return;
+    }
     F.drag = { tl: true, g: g || 'move', t0: clipKind(x) ? xToC(e) : xToT(e), orig: copy(x), x, moved: false, kind: kindOf(x) };
   }
   // a clip of several cut in two at t (timeline time)
@@ -1828,6 +1888,7 @@ export function createFx(ctx) {
     if (d.seek) { seekAt(xToT(e)); return; }
     if (d.order) { orderMove(e, d); return; }
     if (d.speed) { speedMove(e, d); return; }
+    if (d.freeze) { freezeMove(e, d); return; }
     if (d.trim) {
       const t = snapC(xToC(e), e, 'trim');
       if (d.trim === 'in') Q.tin = clamp(t, 0, Q.tout - 0.1); else Q.tout = clamp(t, Q.tin + 0.1, Q.dur);
@@ -1944,6 +2005,7 @@ export function createFx(ctx) {
     if (d.cpt || d.spt) { changed(); ctx.gainsChanged(); return; }
     if (d.zstep) { changed(); return; }
     if (!d.moved) return;
+    if (d.freeze) { await freezeDone(d); return; }
     if (d.speed) { if (F.fx.sounds.length) await ctx.audioChanged(); changed(); return; }
     rehome(d.x);
     if (isSound(d.x) || isPiece(d.x)) await ctx.audioChanged();
@@ -2020,10 +2082,10 @@ export function createFx(ctx) {
     }
     openMenu(e.clientX, e.clientY, [
       ...(isSound(x) ? [{ text: x.mute ? 'Unmute' : 'Mute', run: () => { x.mute = !x.mute; ctx.gainsChanged(); ctx.audioChanged(); changed(); } }, { text: 'Volume...', run: focusVolume }, '-'] : []),
-      { text: 'Split at Playhead', hint: 'Ctrl+K', run: () => split(x.id) },
-      { text: 'Duplicate', hint: 'Ctrl+D', run: () => duplicate(x.id) },
-      { text: 'Copy', hint: 'Ctrl+C', run: () => copyBlock(x.id) },
-      '-',
+      ...(x.type === 'freeze' ? [] : [{ text: 'Split at Playhead', hint: 'Ctrl+K', run: () => split(x.id) },
+        { text: 'Duplicate', hint: 'Ctrl+D', run: () => duplicate(x.id) },
+        { text: 'Copy', hint: 'Ctrl+C', run: () => copyBlock(x.id) },
+        '-']),
       { text: 'Delete', hint: 'Del', run: () => remove(x.id), cls: 'danger' },
     ]);
   }
@@ -2069,13 +2131,13 @@ export function createFx(ctx) {
     text: [['text:title', 'Title', 'ta-title'], ['text:caption', 'Caption', 'ta-caption'], ['text:callout', 'CLUTCH', 'ta-callout'], ['text:plain', 'Plain text', 'ta-plain']],
     shapes: [['shape:rect', 'Box', 'shape'], ['shape:rectf', 'Filled box', 'shape'], ['shape:ellipse', 'Circle', 'shape'], ['shape:arrow', 'Arrow', 'shape'], ['shape:line', 'Line', 'shape'], ['file:image', 'Picture', 'image']],
     audio: [['file:audio', 'Add music or a sound', 'music']],
-    effects: [['fx:speed', 'Speed', 'speed'], ['fx:zoom', 'Zoom', 'zoom'], ['fx:blur', 'Blur', 'blur'], ['fx:crop', 'Crop', 'crop'], ['fx:draw', 'Draw', 'draw'], ['fade:vin', 'Fade in', 'fadeIn'], ['fade:vout', 'Fade out', 'fadeOut']],
+    effects: [['fx:speed', 'Speed', 'speed'], ['fx:freeze', 'Freeze', 'freeze'], ['fx:zoom', 'Zoom', 'zoom'], ['fx:blur', 'Blur', 'blur'], ['fx:crop', 'Crop', 'crop'], ['fx:draw', 'Draw', 'draw'], ['fade:vin', 'Fade in', 'fadeIn'], ['fade:vout', 'Fade out', 'fadeOut']],
   };
   const HINTS = {
     text: 'Click to add at the playhead, or drag onto the timeline.',
     shapes: 'Click to add at the playhead, or drag onto the timeline. Pictures can also be dropped on the editor.',
     audio: 'Click a sound to add it at the playhead, or drag it onto the timeline. Files can be dropped on the editor. Added sounds get their own tracks under the clip\'s sounds.',
-    effects: 'Speed, zoom and blur are added at the playhead. Fades are half a second, picture and sound together; click one that\'s on for its settings.',
+    effects: 'Speed, freeze, zoom and blur are added at the playhead. Fades are half a second, picture and sound together; click one that\'s on for its settings.',
   };
   function useAsset(id, opt = {}) {
     if (!Q.dur || Q.exporting) return;
@@ -2084,7 +2146,7 @@ export function createFx(ctx) {
     else if (k === 'shape') addShape(v === 'rectf' ? 'rect' : v, v === 'rectf', opt);
     else if (k === 'file') pick(v);
     else if (k === 'snd') { if (F.recent && F.recent[+v]) addSound(F.recent[+v], opt.t); }
-    else if (k === 'fx') { if (v === 'speed') addSpeed(opt); else if (v === 'zoom') addZoom(opt); else if (v === 'blur') addBlur(opt); else tools[v](); }
+    else if (k === 'fx') { if (v === 'speed') addSpeed(opt); else if (v === 'freeze') addFreeze(opt); else if (v === 'zoom') addZoom(opt); else if (v === 'blur') addBlur(opt); else tools[v](); }
     else if (k === 'fade') {
       // a fade (picture and sound together) is added and selected; one that's on is just selected,
       // to change it in its settings (Picture / Sound, length) or remove it
@@ -2153,7 +2215,7 @@ export function createFx(ctx) {
       if (fade || (id === 'fx:crop' && (F.fx.crop || F.tool === 'crop')) || (id === 'fx:draw' && F.tool === 'draw')) b.classList.add('on');
       if (id.startsWith('text:')) b.append(h('span', 'as-sample', label));
       else { b.append(icoSpan(look === 'shape' ? 'shape' : look), h('span', 'as-name', label)); if (look === 'shape') b.dataset.shape = id.slice(6); }
-      if (/^(text|shape|fx:(speed|zoom|blur))/.test(id)) {
+      if (/^(text|shape|fx:(speed|freeze|zoom|blur))/.test(id)) {
         b.draggable = true;
         b.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-ct-asset', id); e.dataTransfer.effectAllowed = 'copy'; });
       }
@@ -2207,7 +2269,7 @@ export function createFx(ctx) {
       else if (l.type === 'blur') rangeRow(box, 'Strength', l.strength, 1, 10, v => { l.strength = v; });
       else if (l.type === 'zoom') zoomProps(box, l);
       else if (l.type === 'draw') drawProps(box, l);
-      if (l.type === 'speed') speedProps(box, l); else if (l.type === 'cut') cutProps(box, l); else timeRow(box, l);
+      if (l.type === 'speed') speedProps(box, l); else if (l.type === 'cut') cutProps(box, l); else if (l.type === 'freeze') freezeProps(box, l); else timeRow(box, l);
     } else if (l && isSound(l)) {
       title = 'Audio';
       box.append(h('div', 'fx-hint', `${l.name}. Drag it to move it or onto another track, drag its ends to choose the part that plays. Double-click it to add a volume point, drag points up and down, right-click one to remove it.`));
@@ -2382,6 +2444,13 @@ export function createFx(ctx) {
     box.append(r);
     if (!out) box.append(h('div', 'fx-hint', 'Click a side of the cut and press Delete to leave it out.'));
   }
+  function freezeProps(box, l) {
+    chipRow(box, 'Length', [[0.5, '0.5 s'], [1, '1 s'], [3, '3 s'], [5, '5 s']], l.len, v => setFreeze(l, v));
+    const r = h('div', 'fx-prow');
+    r.append(h('span', 'fx-pval wide', `Stands still at ${fmt(l.start)} of the clip`), iconBtn('trash', 'Delete (Del)', () => remove(l.id)));
+    box.append(r);
+    box.append(h('div', 'fx-hint', "Text, shapes and drawings you add here last as long as the freeze. The clip's sound stops, added sounds play on. Drag the end to change the length."));
+  }
   function speedProps(box, l) {
     chipRow(box, 'Speed', TimeMap.RATES.map(v => [v, `${v}×`]), l.rate, v => { l.rate = v; });
     chipRow(box, 'Sound', [[false, 'Normal pitch'], [true, 'Mute']], !!l.mute, v => { l.mute = v; });
@@ -2454,7 +2523,7 @@ export function createFx(ctx) {
   // Ctrl+C/V/D/K with a block selected (or one copied); returns true when handled
   function onCtrl(e, k) {
     if (!F.on) return false;
-    if ('cdk'.includes(k) && selected() && selected().type === 'cut') return k !== 'c'; // (Ctrl+C is the video then)
+    if ('cdk'.includes(k) && selected() && ['cut', 'freeze'].includes(selected().type)) return k !== 'c'; // (Ctrl+C is the video then)
     if (k === 'k' && (F.sel === 'clip' || selPart()) && !F.st) { cutHere(Q.t); return true; }
     if (k === 'c' && selected()) { copyBlock(F.sel); return true; }
     if (k === 'd' && selected()) { duplicate(F.sel); return true; }

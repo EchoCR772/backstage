@@ -1486,3 +1486,5 @@ input[type=range]:hover::-webkit-slider-thumb{width:8px;height:22px;margin-top:-
 .trk-cut.out::before{left:4px;width:3px;background:repeating-linear-gradient(0deg,#fff 0 4px,#4a4950 4px 8px)}
 .trk-cut:hover::before,.trk-cut.sel::before{background:var(--acc)}
 .trk-part{position:absolute;top:0;bottom:0;border:2px solid #c9c8d0;border-radius:4px;background:rgba(255,255,255,.08);pointer-events:none;z-index:2}
+.trk-b.fzb{z-index:4;cursor:grab}
+.trk-b.fzb .trk-eg.s{display:none}

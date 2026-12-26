@@ -838,12 +838,13 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     // The frames move to their time on the timeline (repeated when slower or frozen, skipped when faster). Those of a
     // part that's cut out all land where it was; the last one of them is the one that's showing where it goes on.
     if (!map.identity) {
-      const X = '(T-STARTT)';
+      // (with a freeze or a cut the frames have to be counted from exactly where the trim starts, not from the first one)
+      const exact = segs.some(g => g.hold || g.jump), X = exact ? 'T' : '(T-STARTT)';
       const e = stepsExpr(X, segs.map(g => ({ to: f4(g.c1 - start), e: `(${f4(g.o0 - O0)}+${g.jump ? `max(0,${X}-${f4(g.c0 - start)})` : `(${X}-${f4(g.c0 - start)})`}/${g.hold ? f8(g.rate) : f4(g.rate)})` })));
       // (a freeze at the very end has no frame after it to last until)
       const held = segs.filter(g => g.hold).reduce((n, g) => n + (g.c1 - g.c0) / g.rate, 0);
       const o = next();
-      parts.push(`${cur}setpts='(${e})/TB',fps=${f4(ofps)}${held ? `,tpad=stop_mode=clone:stop_duration=${f4(held)}` : ''}${o}`); cur = o;
+      parts.push(`${cur}setpts='(${e})/TB',fps=${f4(ofps)}${exact ? ':start_time=0' : ''}${held ? `,tpad=stop_mode=clone:stop_duration=${f4(held)}` : ''}${o}`); cur = o;
     }
     // blur boxes and drawn layers, bottom track first: a blur blurs everything under it
     for (const l of fx.layers.filter(x => x.type !== 'zoom' && seen(x))) {

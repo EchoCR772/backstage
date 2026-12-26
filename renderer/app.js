@@ -19,6 +19,7 @@ const ICONS = {
   join: `<svg viewBox="0 0 24 24"><rect ${S} x="2.5" y="6.5" width="8" height="11" rx="1.8"/><rect ${S} x="13.5" y="6.5" width="8" height="11" rx="1.8"/><path ${S} d="M8 12h8"/></svg>`,
   crop: `<svg viewBox="0 0 24 24"><path ${S} d="M6 2.5V16a2 2 0 0 0 2 2h13.5M2.5 6H16a2 2 0 0 1 2 2v13.5"/></svg>`,
   speed: `<svg viewBox="0 0 24 24"><path ${S} d="M4.6 17.5a8.5 8.5 0 1 1 14.8 0"/><path ${S} d="M12 14.5l4.2-5.2"/><circle cx="12" cy="14.5" r="1.6" fill="currentColor"/></svg>`,
+  freeze: `<svg viewBox="0 0 24 24"><path ${S} d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5M4 11.4l3.4-.9-.9-3.4M20 11.4l-3.4-.9.9-3.4M4 12.6l3.4.9-.9 3.4M20 12.6l-3.4.9.9 3.4"/></svg>`,
   zoom: `<svg viewBox="0 0 24 24"><circle ${S} cx="10.5" cy="10.5" r="6.5"/><path ${S} d="M20.5 20.5l-5.3-5.3M10.5 8v5M8 10.5h5"/></svg>`,
   text: `<svg viewBox="0 0 24 24"><path ${S} d="M5 7V4.5h14V7M12 4.5v15M9 19.5h6"/></svg>`,
   image: `<svg viewBox="0 0 24 24"><rect ${S} x="3.5" y="4.5" width="17" height="15" rx="2"/><circle ${S} cx="9" cy="10" r="1.6"/><path ${S} d="M20.5 15.5l-5-5-9.5 9"/></svg>`,

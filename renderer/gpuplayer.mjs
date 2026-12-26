@@ -374,6 +374,15 @@ export class GpuPlayer {
     } catch (e) { /* a frame that fails to decode just isn't shown */ } finally { if (sink === this.seekSink) this.seeking = false; }
   }
 
+  // when the frame that shows at t starts, and how long it lasts (frames don't have to be evenly spaced)
+  async frameAt(t) {
+    const s = await this.frames().getSample(t).catch(() => null);
+    if (!s) return null;
+    const r = { t: s.timestamp, len: s.duration };
+    s.close();
+    return r;
+  }
+
   // a source of decoded frames, with times counted from the file's start (fileStart)
   frames() {
     const sink = new VideoSampleSink(this.track), z = this.zero;
