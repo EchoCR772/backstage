@@ -4058,13 +4058,21 @@ const QUIET = app.isPackaged ? '' : process.env.BACKSTAGE_QUIET || '';
 if (QUIET) app.commandLine.appendSwitch('mute-audio');
 let quietClip = ''; // (the copied files, one per line, as on Linux; tests read and set it through global.quietClip)
 if (QUIET) Object.defineProperty(global, 'quietClip', { get: () => quietClip, set: v => { quietClip = String(v); } });
+// The window goes to the very bottom (SetWindowPos with HWND_BOTTOM). Putting it above the desktop's shell
+// window isn't enough: on newer Windows 11 that window isn't at the bottom, and the test window stayed on top.
 function showQuietly() {
-  const sink = () => { try { win.moveAbove(`window:${QUIET}:0`); } catch (e) { /* no desktop handle: just unfocused */ } };
+  const bottom = done => {
+    if (process.platform !== 'win32' || win.isDestroyed()) return done && done();
+    const h = win.getNativeWindowHandle(), hwnd = h.length >= 8 ? h.readBigUInt64LE(0) : BigInt(h.readUInt32LE(0));
+    execFile(sysTool('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
+      `Add-Type -Name B -Namespace Q -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);'; [void][Q.B]::SetWindowPos([IntPtr]${hwnd}, [IntPtr]1, 0, 0, 0, 0, 0x13)`],
+    { windowsHide: true, timeout: 15000 }, () => done && done());
+  };
   win.setOpacity(0); // not seen until it's at the bottom
   win.showInactive();
-  sink();
-  win.setOpacity(1);
-  win.on('enter-full-screen', sink); win.on('leave-full-screen', sink);
+  bottom(() => { if (!win.isDestroyed()) win.setOpacity(1); });
+  const again = () => bottom();
+  win.on('enter-full-screen', again); win.on('leave-full-screen', again); win.on('show', again);
 }
 
 function createWindow() {
