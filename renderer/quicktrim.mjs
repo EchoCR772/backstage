@@ -86,8 +86,8 @@ async function activate(tab, el) {
 async function qtHide() {
   if (!Q.tab) return true;
   if (!(await canLeave())) return false;
-  closeTab(Q.tab);
-  return !Q.tab; // still here: leaving during an export only stops the export
+  if (Q.tab) closeTab(Q.tab);
+  return true;
 }
 window.qtHide = qtHide;
 window.qtIsOpen = () => Q.visible;
@@ -128,7 +128,7 @@ function showEditor(on) {
 }
 
 async function closeTab(tab, quiet) {
-  if (Q.exporting && tab === Q.loaded) { T.cancel(); return; }
+  if (Q.exporting && tab === Q.loaded) await stopExport(); // (its clip is being deleted: leaving has asked before)
   const i = Q.tabs.indexOf(tab);
   if (i < 0) return;
   const away = tab === Q.loaded ? unload() : null;
@@ -376,7 +376,7 @@ function neighbor(d) {
 async function step(d) { const c = neighbor(d); if (c) await goClip(c); }
 // the editor moves on to another clip (its edits are saved first)
 async function goClip(c) {
-  if (!c || Q.exporting || !Q.tab) return;
+  if (!c || !Q.tab) return;
   if (Q.clip && samePathR(c.path, Q.clip.path)) return;
   if (!(await canLeave())) return;
   const open = findTab(c.path);
@@ -417,7 +417,7 @@ function sideMode() { document.body.classList.toggle('editlevel', Q.visible && Q
 // Trim's Edit button shows when the clip has effects (they're in the copy either way)
 function showEditBtn() { $('qtedit-btn').classList.toggle('has', FX.hasContent()); }
 const dirty = () => !!(Q.hold && Q.editBase && Q.info && snapNow() !== Q.editBase);
-window.qtDirty = dirty;
+
 function showSaveState() { $('qtsave-btn').classList.toggle('dirty', dirty()); }
 async function saveChanges() {
   Q.hold = false;
@@ -442,8 +442,28 @@ async function backToTrim() {
   }
   setLevel('trim');
 }
+// Leaving would stop an export that's running, so it asks first. A quick copy is given a moment to finish.
+const EXPORT_STOPS = {
+  export: ['Stop the export?', 'The clip is still being exported. Leaving now stops it.', 'Keep Exporting'],
+  copy: ['Stop copying?', "The clip isn't copied yet. Leaving now stops it.", 'Keep Copying'],
+  replace: ['Stop replacing the original?', 'The trimmed clip is still being made. Leaving now stops it, and the original stays as it is.', 'Keep Going'],
+};
+const exportOver = async ms => { const t = Date.now(); while (Q.exporting && Date.now() - t < ms) await new Promise(r => setTimeout(r, 30)); return !Q.exporting; };
+async function stopExport() { T.cancel(); await exportOver(5000); }
+let asking = null; // one question at a time (Back pressed twice)
+async function mayStop() {
+  if (await exportOver(400)) return true;
+  if (asking) return false;
+  const [title, body, keep] = EXPORT_STOPS[Q.exporting] || EXPORT_STOPS.export;
+  asking = choiceBox({ title, body, focus: 0, buttons: [{ text: keep, value: null }, { text: 'Stop and Leave', value: 'stop', cls: 'danger' }] });
+  const v = await asking;
+  asking = null;
+  if (v && Q.exporting) await stopExport();
+  return !!v;
+}
 // before switching clips or leaving the editor: true when it's fine to go
 async function canLeave() {
+  if (Q.exporting && !(await mayStop())) return false;
   if (!dirty()) return true;
   pause();
   const v = await choiceBox({ title: 'Unsaved changes', body: 'You have changes in Edit that aren\'t saved yet.',
@@ -453,6 +473,7 @@ async function canLeave() {
   return !!v;
 }
 window.qtCanLeave = canLeave;
+window.qtDirty = () => dirty() || !!Q.exporting; // something to ask about before closing
 // closing the window with unsaved changes asks too
 let closeOk = false;
 window.addEventListener('beforeunload', e => {
@@ -1233,13 +1254,19 @@ T.onQtProgress(p => {
   const n = $('qtstatus').querySelector('.qt-pct');
   if (n) n.textContent = Math.round(p * 100) + '%';
 });
-const working = text => { const w = h('span', 'qt-working'); w.append(h('span', 'qt-spin'), h('span', '', text + ' '), h('span', 'qt-pct', '')); status([w]); };
+const working = text => {
+  const w = h('span', 'qt-working'), b = h('button', 'btn sm', 'Cancel');
+  b.title = 'Stop (Esc)';
+  b.onclick = () => { b.disabled = true; T.cancel(); };
+  w.append(h('span', 'qt-spin'), h('span', '', text + ' '), h('span', 'qt-pct', ''), b);
+  status([w]);
+};
 
 // ---------- copy / export ----------
 async function exportAs(as, dest, target) {
   if (!Q.loaded || !Q.info || Q.exporting) return;
   pause();
-  Q.exporting = true; // (before anything is waited for: a double-click made two files)
+  Q.exporting = dest === 'clipboard' ? 'copy' : 'export'; // (before anything is waited for: a double-click made two files)
   $('qt').classList.add('busy');
   if (!Q.saveTimer) Q.saveTimer = -1; // make sure the effects' pictures are saved
   await flushSave();
@@ -1288,7 +1315,7 @@ async function replaceOriginal() {
   Q.gen++;
   closeMedia();
   await T.qtClose(c.path);
-  Q.exporting = true;
+  Q.exporting = 'replace';
   $('qt').classList.add('busy');
   $('qtbar').hidden = false; $('qtbar').value = 0;
   working('Replacing the original...');

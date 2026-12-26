@@ -632,6 +632,7 @@ body.dropping .drop-card{transform:none}
 .qt-donewarn{font-size:12px;color:#c9c8ce}
 .qt-done .btn{flex:none;margin-left:6px}
 .qt-working{display:flex;align-items:center;gap:8px;color:#d6d5da}
+.qt-working .btn{margin-left:auto}
 .qt-spin{width:14px;height:14px;border-radius:50%;border:2px solid #3a3940;border-top-color:var(--acc);animation:qtspin .8s linear infinite}
 @keyframes qtspin{to{transform:rotate(360deg)}}
 .qt-helpbox{position:absolute;top:58px;right:14px;z-index:3;display:grid;grid-template-columns:auto 1fr;gap:8px 12px;align-items:center;background:#1f1e23;border:1px solid var(--line2);border-radius:9px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:12.5px;width:300px;max-height:calc(100% - 72px);overflow-y:auto}

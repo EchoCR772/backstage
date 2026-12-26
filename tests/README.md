@@ -24,6 +24,7 @@ screen too, without focus or sound, and leaves the clipboard alone.
 
 ## Tests
 - `overlay.test.js`: the editor end to end (open, play, click-to-pause, keyboard and typed trims, frame keys, transport buttons, playhead trapped, a row per person, mute, export video/audio with the confirmation, ready-made copy, menus, saved trim, rename from the title, card length, card copy).
+- `stopexport.test.js`: Cancel beside the percentage, and the question when leaving during an export (Home, the X, Back, another clip, closing the window): Keep Exporting carries on to a finished file, Stop and Leave leaves nothing behind.
 - `library.test.js`: card controls, right-click menu, rename, NEW badges, folder filter and games sidebar, tabs (next clip, Ctrl+Tab, back/forward), settings overlay, scrolling with 64 clips, refreshes keep the cards.
 - `export.test.js`: smart cut (exact frame count, length, clean decode), names on exports/copies, named hard links, drag-ready files, Replace original (tracks, Discord info, dates, name).
 - `effects.test.js`: Trim and Edit, the Edit timeline (tracks, trimming on V1, zoom), undo/redo, split/duplicate, the asset panel, Save Changes / Cancel, exports with effects and under a size.
