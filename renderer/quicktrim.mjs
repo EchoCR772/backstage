@@ -45,7 +45,7 @@ const JN = createJoin({
   outLen: () => { const m = FX.map(); return m.toOut(Q.tout) - m.toOut(Q.tin); },
   part: () => { const m = FX.map(), a = m.toOut(Q.tin), b = m.toOut(Q.tout); return b > a ? qclamp((m.toOut(Q.t) - a) / (b - a), 0, 1) : 0; },
   marks: () => { for (const el of VL.els.values()) JN.mark(el); },
-  resized: () => fitPicture(),
+  resized: () => fitPicture(), save: () => { if (!Q.hold) flushSave(); }, show: e => showEdit(e),
 });
 window.qtJoin = JN; // Home's Join, the card menu and the tests
 window.startJoin = async clips => { JN.start(clips); await openQuickTrim(clips[0]); };
@@ -201,7 +201,8 @@ async function load(tab, el) {
   if (r.title !== undefined && r.title !== c.title) { c.title = r.title; showHead(); }
   Q.dur = info.duration || c.duration || 0;
   Q.fps = info.fps || 30;
-  const e = r.edit || c.edit || null;
+  const own = JN.opening(c.path); // a joined clip: as it is in the strip
+  const e = own && own.edit !== undefined ? own.edit : r.edit || c.edit || null;
   const st = tab.st;
   Q.tin = qclamp(st ? st.tin : e && e.in != null ? +e.in : 0, 0, Q.dur);
   Q.tout = qclamp(st ? st.tout : e && e.out != null ? +e.out : Q.dur, Q.tin + 0.05, Q.dur);
@@ -219,9 +220,7 @@ async function load(tab, el) {
   setLevel(JN.has(c.path) ? 'trim' : st && st.level ? st.level : FX.hasContent() ? 'edit' : 'trim', true);
   JN.opened();
   // added sounds: the editor may read them again if they're still there
-  const snd = FX.sounds();
-  Q.gone = new Set(); // added sounds whose files aren't there (undo and redo bring back sounds, not this)
-  if (snd.length) { const a = await T.fxAllow(snd.map(x => x.path)); snd.forEach((x, i) => { x.missing = !(a.ok && a.found[i]); if (x.missing) Q.gone.add(x.path); }); }
+  await allowSounds();
   if (gen !== Q.gen) return;
   $('qttot').textContent = fmt(Q.dur);
   buildAudioRows();
@@ -258,6 +257,30 @@ async function load(tab, el) {
   startFrames();
   // the clips before and after this one in the list are checked next, for stepping through them
   for (const d of [1, -1]) { const n = neighbor(d); if (n && n.origin === 'encore' && n.kind !== 'export' && n.size > 0) T.silenceFirst(n.path); }
+}
+async function allowSounds() {
+  const snd = FX.sounds();
+  Q.gone = new Set(); // added sounds whose files aren't there (undo and redo bring back sounds, not this)
+  if (snd.length) { const a = await T.fxAllow(snd.map(x => x.path)); snd.forEach((x, i) => { x.missing = !(a.ok && a.found[i]); if (x.missing) Q.gone.add(x.path); }); }
+}
+// The open clip with another saved edit, without opening it again: another part of it in a join, or a join that ends.
+// Nothing is saved by this.
+async function showEdit(e) {
+  const gen = Q.gen;
+  clearTimeout(Q.saveTimer); Q.saveTimer = null;
+  pause();
+  Q.tin = qclamp(e && e.in != null ? +e.in : 0, 0, Q.dur);
+  Q.tout = qclamp(e && e.out != null ? +e.out : Q.dur, Q.tin + 0.05, Q.dur);
+  if (Q.tout - Q.tin < 0.05) { Q.tin = 0; Q.tout = Q.dur; }
+  Q.speed = cleanSpeed(e && e.speed); renderSpeed();
+  for (const g of Q.groups) Object.assign(g, savedFor(g, e && e.audio));
+  FX.load(e && e.fx);
+  if (Q.session) Q.session.setMap(FX.map());
+  Q.hist = []; Q.future = []; Q.snap = snapNow(); FX.renderTools();
+  seekTo(Q.tin);
+  drawWave();
+  await allowSounds();
+  if (gen === Q.gen) syncSounds();
 }
 // no clip to show (it can't be opened, or is still being saved): nothing of the last one stays on screen
 function emptyEditor() {
@@ -537,7 +560,7 @@ window.qtDirty = () => dirty() || !!Q.exporting || !!making(); // something to a
 let closeOk = false;
 window.addEventListener('beforeunload', e => {
   // a change from the last moment (its save is still waiting, or drawing its pictures)
-  if (!Q.hold && Q.saveTimer && Q.clip && Q.info) T.qtEditNow(Q.clip.path, editState());
+  if (!Q.hold && Q.saveTimer && Q.clip && Q.info && !JN.cur()) T.qtEditNow(Q.clip.path, editState());
   else if (Q.unsaved && Q.lastSave) T.qtEditNow(Q.lastSave.clip.path, Q.lastSave.e);
   if (closeOk || !window.qtDirty()) return; // (through window so the tests can close the app)
   e.preventDefault(); e.returnValue = '';
@@ -1155,13 +1178,15 @@ function flushSave() {
   // the undo step is the state right now: a stroke started while the pictures below are being made
   // belongs to the next step (two quick strokes were undone together)
   pushHistory();
-  const e = hold ? null : editState();
+  const e = hold ? null : editState(), own = JN.cur(); // own: a joined clip, whose changes stay in the strip
+  if (own && !hold) JN.keepEdit(own, e);
   const drawn = FX.rasterize(); // text, pictures, shapes and drawings as PNGs for the export
   Q.unsaved++;
-  if (!hold) Q.lastSave = { clip, e };
+  if (!hold && !own) Q.lastSave = { clip, e };
   Q.saving = Promise.all([drawn, Q.saving]).then(async ([pics]) => {
     if (hold) { if (Q.clip === clip) showSaveState(); return; } // Edit, not saved yet
     if (e && e.fx) for (const l of e.fx.layers) if (pics.has(l.id)) Object.assign(l, pics.get(l.id));
+    if (own) return;
     clip.edit = e;
     await T.qtEdit(clip.path, e);
     updateCardEdit(clip);
@@ -1371,7 +1396,7 @@ async function exportAs(as, dest, target) {
   await flushSave();
   // Copy Video is usually ready already; only show progress if it takes a moment
   const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Joining ${joined.length} clips...` : dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
-  const r = joined ? await T.qtJoin({ paths: joined, as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
+  const r = joined ? await T.qtJoin({ paths: joined, edits: JN.edits(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
   clearTimeout(slow);
   Q.exporting = false;
   $('qt').classList.remove('busy');
@@ -1468,7 +1493,7 @@ $('qtsavemenu').onclick = e => {
     { icon: 'export', text: 'Export As...', run: () => exportAs('video', 'saveas') },
     { icon: 'export', text: `Export under ${discordSize()} (Discord)`, run: () => exportAs('video', 'save', discordBytes()) },
     { icon: 'music', text: 'Export Audio As...', run: () => exportAs('audio', 'saveas') },
-    ...(JN.on() ? [] : ['-', replaceItem()]),
+    ...(JN.cur() ? [] : ['-', replaceItem()]),
   ]);
 };
 $('qtcopymenu').onclick = e => {
@@ -1492,7 +1517,7 @@ $('qtmore').onclick = e => {
     '-',
     { icon: 'edit', text: 'Rename', run: editTitle },
     { icon: 'star', text: favNow() ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([libClip()], !favNow()) },
-    ...(JN.on() ? [] : [replaceItem()]),
+    ...(JN.cur() ? [] : [replaceItem()]),
   ], true);
   markMenu('qtmore');
 };

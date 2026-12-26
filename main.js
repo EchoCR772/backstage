@@ -1339,13 +1339,14 @@ async function qtJoin(o) {
   if (paths.length < 2) throw new Error('Joining takes at least two clips.');
   const target = Number(o.target) > 0 && !audioOnly ? Math.min(4e9, Number(o.target)) : 0;
   state.cancelled = false;
+  const edits = Array.isArray(o.edits) && o.edits.length === paths.length ? o.edits : []; // a clip's edit in the join; undefined: its saved one
   const jobs = [];
-  for (const p of paths) {
+  for (const [i, p] of paths.entries()) {
     if (!allowed(p) || !fs.existsSync(p)) throw new Error(`${path.basename(p)} isn't there anymore.`);
     let j;
-    try { j = await savedJob(p); } catch (e) { throw new Error(`${path.basename(p)} can't be read: ${e.message}`); }
+    try { j = await savedJob(p, { edit: edits[i] }); } catch (e) { throw new Error(`${path.basename(p)} can't be read: ${e.message}`); }
     if (!(j.end > j.start)) throw new Error(`${path.basename(p)} can't be read.`);
-    jobs.push({ src: p, ...j });
+    jobs.push({ src: p, ...j, used: edits[i] === undefined ? undefined : (edits[i] || {}).fx || null });
   }
   if (audioOnly && jobs.every(j => !j.sources.length && !(j.fx && j.fx.sounds.length))) throw new Error('These clips have no sound, or all of it is muted.');
   const first = jobs[0], name = (first.title ? fileNameFor(first.title) || safeName(first.title) : outName(first.src, null).replace(/_trim$/, '')) + '_joined';
@@ -1356,7 +1357,7 @@ async function qtJoin(o) {
     out = dest === 'saveas' ? await askWhere(where, audioOnly) : where;
     if (!out) return { cancelled: true };
     if (paths.some(p => samePath(p, out))) throw new Error('That file is one of the clips being joined. Pick another name.');
-    if (jobs.some(j => usesSound(j.src, undefined, out))) throw new Error('That file is a sound used in one of these clips. Pick another name.');
+    if (jobs.some(j => usesSound(j.src, j.used, out))) throw new Error('That file is a sound used in one of these clips. Pick another name.');
   }
   const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
   const work = tempDir('join');

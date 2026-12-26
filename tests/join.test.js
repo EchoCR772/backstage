@@ -216,7 +216,7 @@ async function strip(w, ex) {
 
   // Edit is for the open clip alone
   await w.click('#qtedit-btn'); await w.waitForTimeout(500);
-  check(!(await shown(w, '#qtjoin')) && !(await foot(w)) && !(await w.evaluate(() => window.qtJoin.on())), 'in Edit it is one clip again');
+  check(!(await shown(w, '#qtjoin')) && !/clips joined/.test(await foot(w)) && /only for the joined video/.test(await foot(w)) && !(await w.evaluate(() => window.qtJoin.on())), 'in Edit it is one clip again, still as it is in the join', await foot(w));
   await w.keyboard.press('e'); await w.waitForTimeout(500);
   check(await shown(w, '#qtjoin') && !!(await foot(w)), 'and the strip is there again in Trim');
 
@@ -232,6 +232,91 @@ async function strip(w, ex) {
   n = await numbers(w);
   check(last.every((k, i) => n[k] === String(i + 1)), 'back on Home they are still ticked in that order', [last, n]);
   await w.click('#selclear'); await w.waitForTimeout(200);
+}
+
+// what's changed while joining stays in the join
+async function own(w, ex, ud) {
+  for (const f of fs.readdirSync(ex)) fs.rmSync(path.join(ex, f), { recursive: true });
+  w.setDefaultTimeout(6000);
+  const set = (k, e) => w.evaluate(([p, e, d]) => T.qtEdit(p, e && { dur: d, audio: {}, ...e }), [file[k], e, CLIPS[k].d]);
+  const saved = async k => { await w.waitForTimeout(900); const all = JSON.parse(fs.readFileSync(path.join(ud, 'edits.json'), 'utf8')), e = Object.entries(all).find(([p]) => p.toLowerCase() === file[k].toLowerCase()); return e ? [e[1].in, e[1].out, e[1].speed || 1, !!e[1].fx].join() : ''; };
+  const reload = async () => { await w.evaluate(async () => { L.dirty = true; await loadLibrary(); }); await w.waitForTimeout(400); await name(w); };
+  const span = () => w.evaluate(() => [document.getElementById('qtin').value, document.getElementById('qtout').value].map(x => +x.split(':').pop()).join());
+  const cutAt = async (t, key) => { await w.evaluate(t => window.qtApi.seekTo(t), t); await w.waitForTimeout(120); await w.keyboard.press(key); await w.waitForTimeout(400); };
+  const lens = () => w.$$eval('.qj-tile', e => e.map(x => x._len.textContent).join());
+  for (const k of ['green', 'gold', 'blue']) await set(k, null);
+  await set('red', { in: 1, out: 5 }); await reload();
+  for (const k of ['red', 'gold']) await tick(w, k);
+  await w.click('#seljoin'); await ready(w, 'red');
+  check(await span() === '1,5' && /0:08/.test(await foot(w)) && await shown(w, '#qtjoinnote'), 'a trimmed clip goes in trimmed', [await span(), await foot(w)]);
+  await cutAt(2, 'i');
+  await w.click('#qtspeed >> text=2×').catch(() => w.click('#qtspeed button >> nth=4')); await w.waitForTimeout(400);
+  check(await span() === '2,5' && await saved('red') === '1,5,1,false', "trim and speed in the join: the clip's own trim stays", [await span(), await saved('red')]);
+  check(await w.evaluate(p => L.data.clips.find(c => c.path === p).edit.in, file.red) === 1, 'and its card too');
+  await w.keyboard.press('Control+z'); await w.waitForTimeout(400);
+  check(await w.evaluate(() => window.qtJoin.edits()[0].speed) === undefined && await span() === '2,5', 'undo works in the join', await span());
+
+  // the same clip twice, with another part
+  await w.click('.qj-tile >> nth=0', { button: 'right' }); await w.waitForTimeout(200); await w.click('#ctxmenu >> text=Add Again'); await w.waitForTimeout(200);
+  check(String(await items(w)) === 'red,red,gold' && await lens() === '0:03,0:03,0:04', 'Add Again: the same clip once more', [await items(w), await lens()]);
+  await w.click('.qj-tile >> nth=1'); await w.waitForTimeout(400);
+  await cutAt(3, 'o');
+  check(await span() === '2,3' && await lens() === '0:03,0:01,0:04', 'it has its own trim', [await span(), await lens()]);
+  await w.click('.qj-tile >> nth=0'); await w.waitForTimeout(400);
+  check(await span() === '2,5' && String(await w.$$eval('.qj-tile', e => e.map(x => x.classList.contains('on')))) === 'true,false,false', 'and the first one kept its own', await span());
+  await w.click('#qtsave');
+  await w.waitForFunction(() => !document.getElementById('qt').classList.contains('busy') && /_joined/.test(document.querySelector('.qt-foot').textContent), null, { timeout: 30000 });
+  const made = fs.readdirSync(ex).filter(f => /_joined.*\.mp4$/.test(f)), fl = made.length ? flashes(frames(path.join(ex, made[0]))) : [];
+  check(made.length === 1 && near(+probe(path.join(ex, made[0])).format.duration, 8, 0.06) && near(fl[3], 3, 0.03) && near(fl[4], 4, 0.03), 'the export has both parts', [made, fl]);
+
+  // Play all goes from one part to the other
+  if (await w.evaluate(() => window.qtApi.isLoop())) await w.evaluate(() => window.qtApi.loop());
+  await w.click('.qj-tile >> nth=1'); await w.waitForTimeout(300); await w.click('.qj-tile >> nth=0'); await w.waitForTimeout(300);
+  await w.evaluate(() => window.qtApi.seekTo(4.4)); await w.click('.qj-link:has-text("Play all")');
+  const on = [];
+  for (let t = Date.now(); Date.now() - t < 2600;) { const x = await w.$$eval('.qj-tile', e => e.findIndex(x => x.classList.contains('on'))); if (x !== on[on.length - 1]) on.push(x); await w.waitForTimeout(60); }
+  check(String(on) === '0,1,2', 'Play all goes through both parts', on);
+  await w.keyboard.press('Space'); await w.waitForTimeout(200);
+
+  // effects in Edit
+  await w.click('.qj-tile >> nth=0'); await ready(w, 'red');
+  await w.keyboard.press('e'); await w.waitForTimeout(400);
+  await w.evaluate(() => { const s = window.qtFx.state() || {}; window.qtFx.setState({ ...s, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } }); }); await w.waitForTimeout(500);
+  await w.click('#qtsavemenu'); await w.waitForTimeout(250);
+  check(!(await w.$eval('#ctxmenu', e => e.textContent)).includes('Replace Original'), 'no Replace Original in Edit either');
+  await w.keyboard.press('Escape'); await w.waitForTimeout(200);
+  await w.click('#qtsave-btn'); await w.waitForTimeout(600);
+  check(await w.evaluate(() => !!(window.qtJoin.edits()[0].fx || {}).crop && !(window.qtJoin.edits()[1].fx || {}).crop) && await saved('red') === '1,5,1,false', 'effects stay in the join too', await saved('red'));
+
+  // leaving and joining again
+  await w.evaluate(() => window.qtHide()); await w.waitForTimeout(700); await name(w);
+  const again = async () => { await w.click('#selclear').catch(() => {}); for (const k of ['red', 'gold']) await tick(w, k); await w.click('#seljoin'); await ready(w, 'red'); };
+  await again();
+  check(await lens() === '0:03,0:01,0:04' && await span() === '2,5', 'joining the same clips again: their trims are still there', [await lens(), await span()]);
+
+  // Clear, and Undo
+  await w.click('.qj-link:has-text("Clear")'); await w.waitForTimeout(500);
+  check(await span() === '1,5' && !(await foot(w)) && !(await shown(w, '#qtjoinnote')) && !(await w.evaluate(() => window.qtFx.state())), 'Clear: the open clip is as it was saved', await span());
+  await w.click('.toastbtn'); await w.waitForTimeout(500);
+  check(await span() === '2,5' && await lens() === '0:03,0:01,0:04', 'Undo brings the join back', [await span(), await lens()]);
+  await w.click('.qj-link:has-text("Clear")'); await w.waitForTimeout(400);
+  await cutAt(4, 'o');
+  check(await saved('red') === '1,4,1,false', "after that a trim is the clip's own again", await saved('red'));
+  await w.evaluate(() => window.qtHide()); await w.waitForTimeout(600); await name(w);
+  await again();
+  check(await span() === '1,4' && await lens() === '0:03,0:04', 'a cleared join starts afresh', [await span(), await lens()]);
+  // the clip itself was changed since: its new trim counts
+  await w.evaluate(() => window.qtApi.seekTo(2)); await w.waitForTimeout(120); await w.keyboard.press('i');
+  await w.evaluate(() => window.dispatchEvent(new Event('beforeunload'))); // the window closes before the trim was saved
+  check(await saved('red') === '1,4,1,false' && await span() === '2,4', 'closing the window leaves the clip alone too', [await saved('red'), await span()]);
+  await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500);
+  await set('red', { in: 0, out: 6, speed: 2 }); await reload(); await again();
+  check(await span() === '0,6' && await lens() === '0:03,0:04', "a clip that was changed since comes in with its new trim", [await span(), await lens()]);
+  await w.click('.qj-tile >> nth=0 >> .qj-x', { force: true }); await ready(w, 'gold');
+  check(!(await shown(w, '#qtjoin')) && await saved('red') === '0,6,2,false', 'down to one clip the join ends', await saved('red'));
+  await w.evaluate(() => window.qtHide()); await w.waitForTimeout(400);
+  for (const k of ['red', 'gold']) await set(k, null);
+  await reload();
 }
 
 // playing on through the clips
@@ -267,11 +352,12 @@ async function through(w) {
 
 (async () => {
   makeClips();
-  const { app, w, errs, ex } = await launch({ name: 'join', library: [LIB] });
+  const { app, w, errs, ex, ud } = await launch({ name: 'join', library: [LIB] });
   try {
-    const only = process.env.ONLY; // files, strip or through: one part of it
+    const only = process.env.ONLY; // files, strip, own or through: one part of it
     if (!only || only === 'files') await files(w, ex);
     if (!only || only === 'strip') await strip(w, ex);
+    if (!only || only === 'own') await own(w, ex, ud);
     if (!only || only === 'through') await through(w);
     check(!errs.length, 'no page errors', errs);
   } finally { await app.close(); }

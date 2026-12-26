@@ -1358,11 +1358,14 @@ button.sp-row:hover{background:var(--panel2)}
 .qj-link:hover{color:#fff}
 #qt.busy .qj{pointer-events:none;opacity:.55}
 .qj-foot{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+#qtjoinnote{margin-left:8px;color:var(--mute);font-size:12px;font-weight:400}
+#qtjoinnote[hidden]{display:none}
 .qj-foot b{color:var(--text);font-weight:600}
 .qj-foot .over{color:#f0b232}
 /* the list beside the editor: clips in the strip show their number; while adding, a click adds */
 .clip.lc[data-join]::after{content:attr(data-join);position:absolute;right:8px;bottom:8px;z-index:3;min-width:20px;height:20px;padding:0 4px;box-sizing:border-box;border-radius:6px;background:var(--acc);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center}
 .clip.lc[data-join] .cdur{margin-right:26px}
+.clip.lc[data-join*=","] .cdur{margin-right:44px}
 body.joinadd .clip.lc{cursor:copy}
 body.joinadd #qtcliplist{box-shadow:inset 0 0 0 2px #7b7a82;border-radius:8px}
 @container (max-width:560px){.qj{gap:8px;padding:8px}}
