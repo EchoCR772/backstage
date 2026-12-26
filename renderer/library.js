@@ -2814,7 +2814,7 @@ function markSetNav() {
   const sc = $('setscroll'), top = sc.getBoundingClientRect().top;
   let cur = setNav.picked || SET_GROUPS[0][0];
   if (!setNav.picked) {
-    for (const g of $('setbody').querySelectorAll('.setgroup')) if (g.getBoundingClientRect().top - top < 90) cur = g.dataset.group;
+    for (const g of $('setbody').querySelectorAll('.setgroup')) if (g.getBoundingClientRect().top - top < 50) cur = g.dataset.group;
     if (sc.scrollTop > 0 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) cur = SET_GROUPS[SET_GROUPS.length - 1][0];
   }
   for (const b of $('setnav').children) b.setAttribute('aria-current', b.dataset.group === cur);
@@ -2827,7 +2827,7 @@ for (const [id, name] of SET_GROUPS) {
     if (!g) return;
     setNav.picked = id;
     markSetNav();
-    sc.scrollTo({ top: sc.scrollTop + g.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8, behavior: popCalm() ? 'auto' : 'smooth' });
+    sc.scrollTo({ top: sc.scrollTop + g.getBoundingClientRect().top + g.clientTop - sc.getBoundingClientRect().top, behavior: popCalm() ? 'auto' : 'smooth' });
   };
   $('setnav').append(b);
 }

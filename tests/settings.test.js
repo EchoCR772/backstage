@@ -33,7 +33,7 @@ const { launch, checker, openDiscordClip, FIX, OUT } = require('./helpers');
     for (const g of ['Sharing', 'App', 'Editing']) {
       await w.click(`#setnav >> text=${g}`); await w.waitForTimeout(900);
       const at = await w.evaluate(n => { const s = document.getElementById('setscroll'), e = [...document.querySelectorAll('.setgroup')].find(x => x.querySelector('h2').textContent === n); return { top: Math.round(e.getBoundingClientRect().top - s.getBoundingClientRect().top), end: s.scrollTop + s.clientHeight >= s.scrollHeight - 2, h: s.getBoundingClientRect().height }; }, g);
-      check(await lit() === g && (Math.abs(at.top - 8) <= 2 || (at.end && at.top < at.h)), `clicking ${g} jumps to it and lights it`, { lit: await lit(), at });
+      check(await lit() === g && (Math.abs(at.top) <= 2 || (at.end && at.top < at.h)), `clicking ${g} jumps to it and lights it`, { lit: await lit(), at });
     }
     const box = await w.$eval('#setscroll', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
     await w.mouse.move(box.x, box.y);
@@ -41,6 +41,21 @@ const { launch, checker, openDiscordClip, FIX, OUT } = require('./helpers');
     check(await lit() === 'Library', 'scrolling to the top lights Library', await lit());
     await w.mouse.wheel(0, 6000); await w.waitForTimeout(500);
     check(await lit() === 'App', 'scrolling to the end lights App', await lit());
+    // the title of the group you're in stays at the top until the next one takes its place
+    const pinned = await w.evaluate(async () => {
+      const s = document.getElementById('setscroll'), top = s.getBoundingClientRect().top, bad = [], frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      s.scrollTop = 0;
+      for (let y = 0; y <= s.scrollHeight - s.clientHeight; y += 150) {
+        s.scrollTop = y; await frame();
+        const x = s.getBoundingClientRect().left + 40, on = document.elementFromPoint(x, top + 3), g = [...s.querySelectorAll('.setgroup')].filter(e => e.getBoundingClientRect().top - top <= 1).pop();
+        if (g && g.getBoundingClientRect().bottom - top > 50 && !(on && on === g.querySelector('h2'))) bad.push([y, on && on.textContent.slice(0, 30)]);
+      }
+      return bad;
+    });
+    check(!pinned.length, "the section's title stays at the top while you're in it", pinned);
+    const line = await w.$eval('#setnav', e => ({ w: getComputedStyle(e).borderRightWidth, h: e.getBoundingClientRect().height - document.getElementById('setscroll').getBoundingClientRect().height }));
+    check(line.w === '1px' && Math.abs(line.h) < 1, 'a line between the list and the settings, all the way down', line);
+    await w.hover('#setscroll'); await w.mouse.wheel(0, 6000); await w.waitForTimeout(500);
     const long = await w.evaluate(() => window._long);
     check(!long.some(d => d > 100), 'opening and scrolling it never stalls', long);
 
