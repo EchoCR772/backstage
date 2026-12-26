@@ -493,6 +493,9 @@ body.resizing *{user-select:none}
 .modal-in{width:100%;margin:-8px 0 20px;background:#0c0b0e;border:1px solid #2e2d33;border-radius:8px;padding:10px 12px;font:inherit;font-size:15px;color:#fff;outline:none;user-select:text}
 .modal-in:focus{border-color:var(--acc)}
 #ctxmenu button:disabled{opacity:.4;cursor:default;background:transparent}
+#ctxmenu button:disabled:has(.mhint){opacity:1} /* why it can't be used stays readable */
+#ctxmenu button:disabled:has(.mhint)>:not(.mhint){opacity:.4}
+#ctxmenu button:disabled .mhint{color:var(--mute)}
 
 /* ---------- drag and drop: a simple card, the drop works anywhere ---------- */
 #drop{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6);opacity:0;pointer-events:none;transition:opacity .14s ease}

@@ -1299,7 +1299,7 @@ async function replaceOriginal() {
   if (!Q.loaded || !Q.info || Q.exporting) return;
   const trimmed = Q.tin > 0.01 || Q.tout < Q.dur - 0.01;
   if (!trimmed) { done({ title: 'Nothing to replace', detail: 'Trim the clip first.', cls: 'err', ms: 5000 }); return; }
-  if (FX.hasVisual()) { done({ title: "Replace original only trims", detail: 'Crop, zoom, text and the other picture effects need an export. Hide or remove them first.', cls: 'err', ms: 8000 }); return; }
+  if (FX.hasVisual()) { done({ title: 'Replace Original only trims', detail: 'Crop, zoom, text and the other picture effects need an export. Hide or remove them first.', cls: 'err', ms: 8000 }); return; }
   pause();
   if (!(await confirmBox({
     title: 'Replace the original?',
@@ -1354,6 +1354,8 @@ function menuOpenFor(id) {
 }
 function markMenu(id) { $('ctxmenu').dataset.for = id; $(id).classList.add('open'); }
 const trimmedNow = () => Q.tin > 0.01 || Q.tout < Q.dur - 0.01;
+// greyed out until there's a trim, and it says why
+const replaceItem = () => ({ icon: 'replace', text: 'Replace Original', run: replaceOriginal, cls: 'danger', disabled: !trimmedNow(), hint: trimmedNow() ? '' : 'Trim first' });
 function menuAbove(id, items) {
   const r = $(id).getBoundingClientRect();
   openMenu(r.right, r.top - 6, items, true);
@@ -1364,11 +1366,11 @@ $('qtsavemenu').onclick = e => {
   e.stopPropagation();
   if (menuOpenFor('qtsavemenu')) return;
   menuAbove('qtsavemenu', [
-    { icon: 'export', text: 'Export as...', run: () => exportAs('video', 'saveas') },
+    { icon: 'export', text: 'Export As...', run: () => exportAs('video', 'saveas') },
     { icon: 'export', text: `Export under ${discordSize()} (Discord)`, run: () => exportAs('video', 'save', discordBytes()) },
-    { icon: 'music', text: 'Export audio as...', run: () => exportAs('audio', 'saveas') },
+    { icon: 'music', text: 'Export Audio As...', run: () => exportAs('audio', 'saveas') },
     '-',
-    { icon: 'replace', text: 'Replace original', run: replaceOriginal, cls: 'danger', disabled: !trimmedNow() },
+    replaceItem(),
   ]);
 };
 $('qtcopymenu').onclick = e => {
@@ -1392,7 +1394,7 @@ $('qtmore').onclick = e => {
     '-',
     { icon: 'edit', text: 'Rename', run: editTitle },
     { icon: 'star', text: favNow() ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([libClip()], !favNow()) },
-    { icon: 'replace', text: 'Replace original', run: replaceOriginal, cls: 'danger', disabled: !trimmedNow() },
+    replaceItem(),
   ], true);
   markMenu('qtmore');
 };

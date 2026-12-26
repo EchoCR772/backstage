@@ -2470,7 +2470,7 @@ async function renderSettings() {
   // file names: Rename and Replace original rename the file itself (on by default)
   const fns = section('library', 'File names', 'Names you give clips are used for exports and copies.');
   const fnc = h('div', 'setcard');
-  for (const [id, name, note] of [[true, 'Rename the files too', 'Renaming a clip, or using Replace original on a named clip, renames the video file too, so you can find it outside Backstage. A clip open in the editor is renamed when you leave it.'],
+  for (const [id, name, note] of [[true, 'Rename the files too', 'Renaming a clip, or using Replace Original on a named clip, renames the video file too, so you can find it outside Backstage. A clip open in the editor is renamed when you leave it.'],
     [false, 'Keep the original file names', 'Renaming a clip only changes its name in Backstage.']]) {
     const row = h('button', 'setrow setopt' + (r.renameFiles === id ? ' on' : ''));
     const t = h('div', 'settext'); t.append(h('div', 'setname', name), h('div', 'setpath wrap', note));

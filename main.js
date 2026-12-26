@@ -1203,7 +1203,7 @@ async function qtExport(o) {
     if (r.canceled || !r.filePath) return { cancelled: true };
     // "clip v1.5" has no ending of its own, and ffmpeg can't make a file it doesn't know the ending of
     out = (audioOnly ? /\.(mp3|m4a|wav)$/i : /\.(mp4|m4v|mov|mkv)$/i).test(r.filePath) ? r.filePath : freeName(path.dirname(r.filePath), path.basename(r.filePath), ext);
-    if (samePath(out, src)) throw new Error('To overwrite the original, use Replace original in the Export menu.');
+    if (samePath(out, src)) throw new Error('To overwrite the original, use Replace Original in the Export menu.');
     const used = o.fx !== undefined ? o.fx : (editFor(src) || {}).fx; // (as saved: muted sounds too)
     if (used && (used.sounds || []).some(s => s && typeof s.path === 'string' && samePath(s.path, out))) throw new Error('That file is a sound used in this clip. Pick another name.');
   } else out = freeName(exportFolder(src), outName(src, title), ext);
