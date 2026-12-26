@@ -19,7 +19,7 @@ contextBridge.exposeInMainWorld('trimmer', {
   libSaveThumb: (p, dataUrl, duration) => ipcRenderer.invoke('lib-save-thumb', p, dataUrl, duration),
   libAction: (action, p) => ipcRenderer.invoke('lib-action', action, p),
   clipFav: (paths, on) => ipcRenderer.invoke('clip-fav', paths, on),
-  libTrash: (paths, confirmed) => ipcRenderer.invoke('lib-trash', paths, confirmed),
+  libTrash: (paths, confirmed, how) => ipcRenderer.invoke('lib-trash', paths, confirmed, how),
   libTrashFolders: (dirs, label, confirmed) => ipcRenderer.invoke('lib-trash-folders', dirs, label, confirmed),
   libFolderStats: dirs => ipcRenderer.invoke('lib-folder-stats', dirs),
   libEmptyFolders: () => ipcRenderer.invoke('lib-empty-folders'),

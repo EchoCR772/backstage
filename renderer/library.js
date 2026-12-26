@@ -552,6 +552,7 @@ async function scanLibrary() {
   L.scanning = true; L.dirty = false; L.again = false;
   if (!L.data) libEmpty('Looking for clips...');
   const mine = L.mine, r = await T.libScan();
+  if (r.ok) r.clips = r.clips.filter(c => !goingAway.has(c.path)); // deleted, with Undo still showing
   L.scanning = false;
   // a clip was starred, trimmed, renamed or deleted here meanwhile: this doesn't have that yet
   if (r.ok && L.data && mine !== L.mine) L.again = true;
@@ -2363,17 +2364,49 @@ function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) 
   });
 }
 
+// One clip for the Recycle Bin: no question, it goes from the library and the message offers Undo. The file
+// itself isn't touched until the message is gone; if Backstage closes before that, the clip stays.
+const goingAway = new Set();
+async function deleteLater(c, leave) {
+  L.deleting = [c]; // (its new file name, when it was renamed in the editor)
+  if (leave) await leave();
+  if (window.qtCloseTabsFor) await window.qtCloseTabsFor([c.path], []);
+  L.deleting = null;
+  if (goingAway.has(c.path)) return;
+  const at = L.data.clips.indexOf(c), path = c.path;
+  goingAway.add(path); L.sel.delete(path);
+  L.data.clips = L.data.clips.filter(x => x !== c && x.path !== path);
+  L.mine++; renderLibrary(true); showSel();
+  libToast(`Deleted ${clipTitle(c)}.`, null, {
+    text: 'Undo',
+    run: () => {
+      goingAway.delete(path);
+      if (!L.data.clips.some(x => x.path === path)) L.data.clips.splice(at < 0 ? 0 : at, 0, c);
+      L.mine++; renderLibrary(true);
+      if (leave && window.qtIsOpen()) openQuickTrim(c); // deleted in the editor: it opens again
+    },
+    gone: async () => {
+      const r = await T.libTrash([path], true, 'recycle');
+      goingAway.delete(path); L.mine++;
+      const why = r.ok ? (r.failed || []).join('; ') : r.error;
+      if (!why) return;
+      await loadLibrary(); // it's still there: back in the library
+      if (L.data.clips.some(x => x.path === path)) libToast(`Couldn't delete: ${why}`, 'err');
+    },
+  });
+}
 // leave: called once it's going to happen (the editor opens another clip first)
 async function trashClips(list, leave) {
   if (!list.length) return;
   stopPreview();
+  if (list.length === 1 && L.deleteMode !== 'delete') return deleteLater(list[0], leave);
   const n = list.length, size = fmtSize(list.reduce((s, c) => s + c.size, 0));
   if (!(await confirmBox({
     title: n === 1 ? 'Delete this clip?' : `Delete ${n} clips?`,
     names: [...list.slice(0, n > 3 ? 2 : 3).map(clipTitle), ...(n > 3 ? [`and ${n - 2} more`] : [])], // which ones, as on their cards
     body: L.deleteMode === 'delete'
       ? (n === 1 ? `The clip (${size}) will be permanently deleted.` : `${n} clips (${size}) will be permanently deleted.`)
-      : (n === 1 ? `This moves the clip (${size}) to the Recycle Bin, so you can still get it back.` : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`),
+      : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`,
   }))) return;
   L.deleting = list; // (a clip renamed in the editor gets its new file name as it closes)
   if (leave) await leave();
@@ -2768,9 +2801,9 @@ async function renderSettings() {
 
   // deleting
   L.deleteMode = r.deleteMode;
-  const dls = section('library', 'Deleting', 'What Delete does with clips and game folders. You are always asked first.');
+  const dls = section('library', 'Deleting', 'What Delete does with clips and game folders.');
   const dlc = h('div', 'setcard');
-  for (const [id, name, note] of [['recycle', 'Move to the Recycle Bin', 'You can still get them back from the Recycle Bin.'], ['delete', 'Delete permanently', 'Gone right away, and the space is freed. They can\'t be brought back.']]) {
+  for (const [id, name, note] of [['recycle', 'Move to the Recycle Bin', 'You can still get them back from there. A single clip goes without asking and can be undone.'], ['delete', 'Delete permanently', 'Gone right away, and the space is freed. They can\'t be brought back.']]) {
     const row = h('button', 'setrow setopt' + (r.deleteMode === id ? ' on' : ''));
     const t = h('div', 'settext'); t.append(h('div', 'setname', name), h('div', 'setpath wrap', note));
     row.append(h('span', 'radio'), t);

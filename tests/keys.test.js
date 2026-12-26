@@ -1,7 +1,7 @@
 // Going through clips with the keyboard, on a library made in tests/out: up and down open the previous and next
 // clip, 1-4 keep the last seconds and 0 the whole clip (the Last row in Trim too), keys pressed while the next
 // clip is still opening land on that one and never on the clip before it, Del in Trim deletes the clip and opens
-// the next, Ctrl+C on Home copies the card under the mouse.
+// the next with Undo in the message, Ctrl+C on Home copies the card under the mouse.
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
@@ -125,15 +125,14 @@ function library() {
 
     // Del in Trim (deleted for real here: not every test machine has a bin)
     await app.evaluate(({ shell }) => { shell.trashItem = p => new Promise((ok, no) => process.getBuiltinModule('fs').unlink(p, e => (e ? no(e) : ok()))); });
-    await w.keyboard.press('Delete'); await w.waitForSelector('.modal-ov.on .mbtn.danger');
-    await w.click('.modal-ov.on .mbtn:not(.danger)'); await w.waitForTimeout(300);
-    check(await at() === 6 && fs.existsSync(files[6]), 'Del in Trim asks; Cancel keeps the clip open');
-    await w.keyboard.press('Delete'); await w.waitForSelector('.modal-ov.on .mbtn.danger');
-    await w.click('.modal-ov.on .mbtn.danger'); await w.waitForTimeout(1200);
-    check(!fs.existsSync(files[6]) && await w.evaluate(p => window.qtActivePath() === p, files[7]), 'Delete removes it and the next clip opens', await w.evaluate(() => window.qtActivePath()));
-    await w.keyboard.press('Delete'); await w.waitForSelector('.modal-ov.on .mbtn.danger');
-    await w.click('.modal-ov.on .mbtn.danger'); await w.waitForTimeout(1200);
-    check(!fs.existsSync(files[7]) && await w.evaluate(p => window.qtActivePath() === p, files[5]), 'at the end of the list the one before it opens', await w.evaluate(() => window.qtActivePath()));
+    const say = () => w.$eval('#libtoast', e => (e.classList.contains('show') ? e.textContent : ''));
+    await w.keyboard.press('Delete'); await w.waitForTimeout(900);
+    check(await w.evaluate(p => window.qtActivePath() === p, files[7]) && fs.existsSync(files[6]) && /^Deleted .*Undo$/.test(await say()), 'Del in Trim opens the next clip and offers Undo', [await w.evaluate(() => window.qtActivePath()), await say()]);
+    await w.click('#libtoast .toastbtn'); await w.waitForTimeout(900);
+    check(await at() === 6 && fs.existsSync(files[6]) && await say() === '', 'Undo opens it again', [await at(), await say()]);
+    await w.keyboard.press('Delete'); await w.waitForTimeout(900);
+    await w.keyboard.press('Delete'); await w.waitForTimeout(900);
+    check(!fs.existsSync(files[6]) && fs.existsSync(files[7]) && await w.evaluate(p => window.qtActivePath() === p, files[5]), 'deleting another ends the time for the first; at the end of the list the one before it opens', await w.evaluate(() => window.qtActivePath()));
 
     // the shortcuts list
     await w.click('#qthelp'); await w.waitForTimeout(200);

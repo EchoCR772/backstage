@@ -28,9 +28,8 @@ const { launch, checker, OUT, FIX } = require('./helpers');
   try {
     const { w } = run;
     const first = await w.$eval('.clip >> nth=0', e => e._clip.path);
-    // default: Recycle Bin wording, no Shift hint
-    await w.click('.clip >> nth=0', { button: 'right' }); await w.waitForTimeout(200);
-    await w.click('#ctxmenu >> text=Delete'); await w.waitForSelector('.modal-ov.on .mbtn.danger');
+    // several clips, default: Recycle Bin wording, no Shift hint (one clip: undo.test.js)
+    await w.evaluate(() => { trashClips(L.data.clips.slice(0, 2)); }); await w.waitForSelector('.modal-ov.on .mbtn.danger');
     const t1 = await w.$eval('.modal-ov.on .modal', e => e.textContent);
     check(/Recycle Bin/.test(t1) && !/Shift/.test(t1), 'default asks to move to the Recycle Bin, no Shift hint', t1);
     const named = () => w.$$eval('.modal-ov.on .modal-name', e => e.map(x => x.textContent));
