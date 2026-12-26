@@ -25,6 +25,8 @@ async function drag(w, from, to, y0, y1 = y0, steps = 10) { await w.mouse.move(f
 const edits = w => w.evaluate(() => window.qtJoin.edits());
 const lens = async w => (await st(w)).list.map(v => Math.round(v.len * 10) / 10).join();
 const pixel = (w, fx = 0.5, fy = 0.5) => w.evaluate(async ([fx, fy]) => { const r = document.getElementById('qtview').getBoundingClientRect(); return [r.x + r.width * fx, r.y + r.height * fy]; }, [fx, fy]);
+// (three tests run at once: a picture can take a moment)
+const soon = async f => { for (let i = 0; i < 25; i++) { if (await f()) return true; await new Promise(r => setTimeout(r, 200)); } return false; };
 async function seen(w, fx, fy) {
   const [x, y] = await pixel(w, fx, fy), b = await w.screenshot({ clip: { x, y, width: 2, height: 2 } }), f = path.join(OUT, 'joinedit-px.png');
   fs.writeFileSync(f, b);
@@ -99,6 +101,8 @@ async function basics(w) {
 
 async function across(w) {
   await enter(w, ['red', 'green', 'gold']);
+  const v0 = await w.evaluate(() => window.qtFx.view());
+  check(v0.t0 <= 0 && v0.t1 >= 15, 'all of them are in view, whatever was open before', v0);
   // a text that runs on
   const ruler = await rowY(w, '#etlruler', 0.5);
   await w.mouse.click(await xAt(w, 5), ruler); await settled(w);
@@ -110,11 +114,11 @@ async function across(w) {
   await w.evaluate(() => { const s = window.qtFx.state(), l = s.layers[0]; s.layers = [{ id: l.id, type: 'shape', shape: 'rect', fill: true, color: '#ff00ff', stroke: 0.01, box: { x: 0, y: 0, w: 0.3, h: 0.3 }, start: 5, end: 8, track: 0, on: true }]; window.qtFx.setState(s); });
   await w.waitForTimeout(500);
   const pink = async () => { const p = await seen(w, 0.1, 0.1); return p.r > 150 && p.b > 150 && p.g < 90; };
-  check(await pink(), 'it shows in its own clip');
+  check(await soon(pink), 'it shows in its own clip');
   await w.mouse.click(await xAt(w, 7), ruler); await settled(w);
-  check(await open(w) === 'green' && await pink(), 'and over the next one', [await open(w), await seen(w, 0.1, 0.1)]);
+  check(await open(w) === 'green' && await soon(pink), 'and over the next one', [await open(w), await seen(w, 0.1, 0.1)]);
   await w.mouse.click(await xAt(w, 8.5), ruler); await settled(w);
-  check(!(await pink()), 'until it ends', await seen(w, 0.1, 0.1));
+  check(await soon(async () => !(await pink())), 'until it ends', await seen(w, 0.1, 0.1));
   // music under all of them
   await w.keyboard.press('Home'); await settled(w);
   await w.evaluate(async p => { await window.qtDropFile(p); }, song); await w.waitForTimeout(900);
@@ -123,7 +127,7 @@ async function across(w) {
   await w.waitForTimeout(500);
   await shot(w, 'edit-2');
   await w.mouse.click(await xAt(w, 12), ruler); await settled(w); await w.waitForTimeout(300);
-  check((await w.evaluate(() => window.qtFx.carriedSounds().length)) === 1, 'the last clip plays on with it');
+  check(await soon(() => w.evaluate(() => window.qtFx.carriedSounds().length === 1)), 'the last clip plays on with it');
   // the made file: the box over both, the song without a seam, the clips' own beeps
   let f = await make(w), fr = frames(f);
   const box = t => { const b = execFileSync(FF, ['-v', 'error', '-ss', String(t), '-i', f, '-frames:v', '1', '-vf', 'crop=60:30:10:10,scale=1:1,format=rgb24', '-f', 'rawvideo', '-']); return b[0] > 150 && b[2] > 150 && b[1] < 90; };

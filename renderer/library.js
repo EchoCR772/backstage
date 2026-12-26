@@ -50,7 +50,8 @@ const DISCORD_TIERS = [[20, 'Free', 'Discord needs Nitro to send it'], [50, 'Nit
 const discordTier = () => DISCORD_TIERS.find(t => t[0] === L.discordLimit) || DISCORD_TIERS[0];
 const discordBytes = () => discordTier()[0] * 1048576;
 const discordSize = () => (discordTier()[0] >= 1024 ? discordTier()[0] / 1024 + ' GB' : discordTier()[0] + ' MB');
-const KIND_BADGE = { discord: 'Clip', replay: 'Instant Replay', echo: 'Replay', recording: 'Recording', export: 'Export' };
+const KIND_BADGE = { discord: 'Clip', replay: 'Instant Replay', echo: 'Replay', recording: 'Recording', export: 'Export', combined: 'Combined' };
+const isExport = c => c.kind === 'export' || c.kind === 'combined';
 const SRC_LOOK = {
   nvidia: { label: 'NVIDIA', icon: 'gamepad', color: '#1e1e1e', img: 'img/nvidia.png' },
   discord: { label: 'Discord', icon: 'chat', color: '#1e1e1e', img: 'img/discord.png' },
@@ -308,10 +309,10 @@ async function freeSpaceBox(start = 'trimmed') {
   let busy = false, tab = start, note = '', kept = [], no = {};
   const { body, box } = dialog('Free up space', 'space', () => busy);
   const tabs = h('div', 'sp-tabs'), list = h('div', 'sp-list'), foot = h('div', 'sp-foot');
-  body.append(h('p', '', 'Nothing is picked for you, and favorites are never listed.'), tabs, list);
+  body.append(h('p', '', 'Nothing is picked for you. Favorites and clips in drafts are never listed.'), tabs, list);
   box.append(foot);
   const picked = { trimmed: new Set(), long: new Set(), old: new Set() };
-  const all = () => (L.data ? L.data.clips : []).filter(c => !c.fav && c.size > 0);
+  const all = () => (L.data ? L.data.clips : []).filter(c => !c.fav && c.size > 0 && !inDraft(c.path));
   const cut = c => { const e = c.edit, d = c.duration || (e && e.dur) || 0; return e && !e.fx && e.out > e.in && d - (e.out - e.in) > 0.5 ? { a: e.in / d, b: Math.min(1, e.out / d), len: e.out - e.in, dur: d } : null; };
   const kinds = {
     trimmed: { name: 'Trimmed clips', get: () => all().filter(c => cut(c) && !no[c.path]).sort((a, b) => frees(b) - frees(a) || b.date - a.date), none: 'No trimmed clips to shorten. Clips with effects stay as they are.' },
@@ -689,13 +690,14 @@ async function scanLibrary() {
   if (r.ok && L.data && mine !== L.mine) L.again = true;
   else if (r.ok) {
     // folder activity often changes nothing we show; then leave the cards alone instead of rebuilding them
-    const sig = JSON.stringify([r.folders, r.clips.map(c => [c.path, c.size, c.date, c.duration, c.game, c.gameName, c.title, c.fav, c.edit && c.edit.at])]);
+    const sig = JSON.stringify([r.folders, r.clips.map(c => [c.path, c.size, c.date, c.duration, c.game, c.gameName, c.title, c.fav, c.edit && c.edit.at, c.combined])]);
     if (!(L.data && sig === L.sig)) {
       const first = !L.data;
       L.sig = sig; L.data = r;
       renderLibrary(!first);
       if (first) setTimeout(namesQuestion, 1500);
     }
+    loadDrafts();
   } else { libEmpty(r.error); L.sig = null; } // (whatever comes next is shown again)
   if (L.again) return scanLibrary();
 }
@@ -1071,6 +1073,8 @@ function renderSide() {
   };
   // clicking the one you're on does nothing (All clips) or goes back to all clips (a game)
   const pick = key => () => {
+    const from = D.on;
+    D.on = false;
     // from the editor: back to the library, on the game clicked
     // in the editor the games filter its clip list (the same way they filter the library)
     if (window.qtIsOpen && window.qtIsOpen()) {
@@ -1078,7 +1082,7 @@ function renderSide() {
       if (key !== L.game) { L.game = key; saveLibPrefs(); renderSide(); renderGrid(true); if (window.qtListChanged) window.qtListChanged(); }
       return;
     }
-    if (key === L.game) { if (key === 'all') { showLibrary(); return; } key = 'all'; }
+    if (key === L.game && !from) { if (key === 'all') { showLibrary(); return; } key = 'all'; }
     L.game = key; saveLibPrefs(); renderSide(); renderGrid(true); showLibrary();
   };
   // the filter above the cards (Clips, Recordings, Edited) narrows the games too
@@ -1302,7 +1306,8 @@ function libTitle() {
 }
 
 function pickKind(k) {
-  if (k === L.kind) return; // All while on All: nothing moves
+  if (k === L.kind && !D.on) return; // All while on All: nothing moves
+  D.on = false;
   L.kind = k; saveLibPrefs(); renderSide(); renderGrid(true);
   if (window.qtListChanged) window.qtListChanged();
 }
@@ -1319,13 +1324,14 @@ function renderGrid(resetScroll, update) {
   const count = k => base.reduce((n, c) => n + (kindHas(c, k) ? 1 : 0), 0);
   if (L.kind !== 'all' && !count(L.kind)) { L.kind = 'all'; saveLibPrefs(); renderSide(); }
   const show = KINDS.filter(([k]) => k !== 'all' && (k === L.kind || (count(k) > 0 && count(k) < base.length)));
-  if (show.length) {
+  if (show.length || draftsHere()) {
     for (const [k, label] of [KINDS[0], ...show]) {
-      const c = h('button', 'chip' + (L.kind === k ? ' on' : ''), label);
-      c.onclick = () => pickKind(L.kind === k ? 'all' : k);
+      const on = L.kind === k && !D.on, c = h('button', 'chip' + (on ? ' on' : ''), label);
+      c.onclick = () => pickKind(on ? 'all' : k);
       chips.append(c);
     }
   }
+  draftsChip(chips);
   $('sorttext').textContent = (SORTS.find(x => x[0] === L.sort) || SORTS[0])[1];
 
   const from = update && L.list[L.anchor]; // (Shift+click still goes from the clip clicked last)
@@ -1339,6 +1345,8 @@ function renderGrid(resetScroll, update) {
   if (!update) stopPreview(); // (a refresh leaves the card that's playing alone, unless its clip changed)
   const box = $('libgrid');
   const keep = resetScroll ? 0 : $('libscroll').scrollTop;
+  if (D.on) { V.els.clear(); paintDrafts(update); $('libscroll').scrollTop = keep; return; }
+  if (D.els.size) { D.els.clear(); box.replaceChildren(); }
   // a new view (another game, a filter) makes its cards again, so the first screen waves in; a
   // refresh keeps the cards whose clip hasn't changed, so nothing blinks
   if (!update) { V.els.clear(); box.replaceChildren(); }
@@ -1364,13 +1372,17 @@ function renderGrid(resetScroll, update) {
 const V = { rows: [], list: [], height: 0, cols: 1, cw: 310, ch: 232, els: new Map(), heads: new Map(), fresh: false, t0: 0, waved: 0, raf: 0 };
 const V_GAP = 18, V_MIN = 310, V_BAR = 66, V_OVER = 900, V_KEEP = 360;
 let vHeadH = 0;
+// how many cards fit beside each other in a width, and their size
+function gridCell(W) {
+  const cols = Math.max(1, Math.floor((W + V_GAP) / (V_MIN + V_GAP))), cw = (W - V_GAP * (cols - 1)) / cols;
+  return { cols, cw, ch: Math.round(cw * 9 / 16) + V_BAR }; // the whole video (16:9), and the glass under it
+}
 function layoutGrid() {
   const box = $('libgrid');
   box.classList.add('virtual');
   const W = box.clientWidth || 1000;
   if (!vHeadH) { const m = h('h4', 'month', 'May 2026'); m.style.visibility = 'hidden'; box.append(m); const cs = getComputedStyle(m); vHeadH = m.offsetHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom); m.remove(); }
-  V.w = W; V.cols = Math.max(1, Math.floor((W + V_GAP) / (V_MIN + V_GAP)));
-  V.cw = (W - V_GAP * (V.cols - 1)) / V.cols; V.ch = Math.round(V.cw * 9 / 16) + V_BAR; // the whole video (16:9), and the glass under it
+  V.w = W; Object.assign(V, gridCell(W));
   const byDate = (L.sort === 'new' || L.sort === 'old') && L.months;
   V.list = L.list; V.rows = [];
   let y = 0, i = 0;
@@ -1432,7 +1444,7 @@ function paintGrid() {
 const queuePaint = () => { if (!V.raf) V.raf = requestAnimationFrame(() => { V.raf = 0; paintGrid(); }); };
 $('libscroll').addEventListener('scroll', queuePaint, { passive: true });
 // (watches the scroll box, not the grid: the grid's own height is set here, which would loop)
-new ResizeObserver(() => requestAnimationFrame(() => { if (!V.rows.length) return; const w = $('libgrid').clientWidth; if (w && w !== V.w) { V.w = w; layoutGrid(); paintGrid(); } })).observe($('libscroll'));
+new ResizeObserver(() => requestAnimationFrame(() => { if (D.els.size) placeDrafts(); if (!V.rows.length) return; const w = $('libgrid').clientWidth; if (w && w !== V.w) { V.w = w; layoutGrid(); paintGrid(); } })).observe($('libscroll'));
 $('libscroll').addEventListener('scroll', hideMenu, { passive: true });
 
 // a round arrow that slides down over the top of a scrolled list and takes it back up
@@ -1493,14 +1505,14 @@ function silenceOnScreen() {
     const r = $('libscroll').getBoundingClientRect();
     const paths = [...document.querySelectorAll('#libgrid .clip')].filter(el => {
       const b = el.getBoundingClientRect(), c = el._clip;
-      return c && c.origin === 'encore' && c.kind !== 'export' && c.size > 0 && b.bottom > r.top && b.top < r.bottom;
+      return c && c.origin === 'encore' && !isExport(c) && c.size > 0 && b.bottom > r.top && b.top < r.bottom;
     }).map(el => el._clip.path);
     if (paths.length) T.silencePrefetch(paths);
   }, 300);
 }
 
 // the Encore card under the mouse is checked first: it's the likeliest to be opened next
-const silenceFirst = c => { if (c && c.origin === 'encore' && c.kind !== 'export' && c.size > 0) T.silenceFirst(c.path); };
+const silenceFirst = c => { if (c && c.origin === 'encore' && !isExport(c) && c.size > 0) T.silenceFirst(c.path); };
 
 // scrolling: no hover effects or previews on the cards sliding under the mouse - they made it stutter.
 // The card that's playing keeps playing as long as the mouse is still on it (his report, Dec 20); it keeps
@@ -1840,12 +1852,14 @@ function toggleSel(c, range) {
   }
   showSel();
 }
-function selectAll() { for (const c of L.list) L.sel.add(c.path); showSel(); }
+function selectAll() {
+  if (D.on) return; // (drafts aren't clips)
+  for (const c of L.list) L.sel.add(c.path); showSel(); }
 function clearSel() { L.sel.clear(); L.anchor = -1; showSel(); }
 function showSel() {
   const list = selected();
   L.selN = list.length > 1 && list.length <= JOIN_MAX ? new Map(inOrder().map((c, i) => [c.path, i + 1])) : null;
-  for (const el of document.querySelectorAll('#libgrid .clip')) { el.classList.toggle('sel', L.sel.has(el._clip.path)); numberTick(el); }
+  for (const el of document.querySelectorAll('#libgrid .clip:not(.draft)')) { el.classList.toggle('sel', L.sel.has(el._clip.path)); numberTick(el); }
   $('libgrid').classList.toggle('selecting', list.length > 0);
   $('selbar').hidden = !list.length;
   $('libtools').hidden = !!list.length;
@@ -1863,7 +1877,7 @@ $('selclear').onclick = clearSel;
 // What the cards started and closing the app would stop: a copy being made, clips being made to fit, an export from
 // before a crash. Asked about like an export in the editor (mayStop in quicktrim.mjs).
 let copying = 0;
-const making = () => (window.exportLeft ? 'export' : fitting || copying || copyingAudio ? 'copy' : null);
+const making = () => (window.exportLeft ? 'export' : fitting || copying || copyingAudio || D.job ? 'copy' : null);
 let askingMaking = false; // one question at a time (the window's X pressed twice)
 async function mayStopMaking() {
   for (const t = Date.now(); making() && Date.now() - t < 400;) await new Promise(r => setTimeout(r, 30)); // (a quick one gets a moment to finish)
@@ -1879,8 +1893,8 @@ async function mayStopMaking() {
   askingMaking = false;
   if (!v) return false;
   if (fitting) T.fitCancel();
-  if (window.exportLeft || copyingAudio) { T.audioCancel(); T.cancel(); }
-  for (const t = Date.now(); (fitting || window.exportLeft || copyingAudio) && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
+  if (window.exportLeft || copyingAudio || D.job) { T.audioCancel(); T.cancel(); }
+  for (const t = Date.now(); (fitting || window.exportLeft || copyingAudio || D.job) && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
   return true; // (Copy Video's ffmpeg stops with the app)
 }
 
@@ -2328,6 +2342,7 @@ function showMenu(x, y, c, el) {
     ...(madeSize(c) > discordBytes() ? [{ icon: 'copy', text: `Copy under ${discordSize()} (Discord)`, run: () => fitClips([c]) }] : []),
     { icon: 'music', text: 'Copy Audio', run: () => copyAudio(c) },
     { icon: 'scissors', text: 'Edit', run: () => openClip(c, el) },
+    ...(combinedOf(c) ? [{ icon: 'join', text: 'Edit Combined Clips', run: () => openDraft(combinedOf(c)) }] : []),
     { icon: 'edit', text: 'Rename', run: () => renameClip(c) },
     { icon: 'star', text: c.fav ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([c], !c.fav) },
     ...join,
@@ -2506,6 +2521,7 @@ function clipMoved({ from, to, name, url }) {
   const move = c => { if (c && samePathR(c.path, from)) { c.path = to; c.name = name; c.url = url; } };
   if (L.data) L.data.clips.forEach(move);
   if (L.deleting) L.deleting.forEach(move);
+  D.outside.forEach(move); draftsMoved(from, to);
   if (window.qtClipMoved) window.qtClipMoved(from, to, move);
   if (L.thumbs.has(from)) { L.thumbs.set(to, L.thumbs.get(from)); L.thumbs.delete(from); }
   if (L.sel.has(from)) L.sel = new Set([...L.sel].map(p => (p === from ? to : p))); // (keeps the order they were ticked in)
@@ -2626,14 +2642,14 @@ async function deleteLater(c, leave) {
   goingAway.add(path); L.sel.delete(path);
   L.data.clips = L.data.clips.filter(x => x !== c && x.path !== path);
   L.mine++; renderLibrary(true); showSel();
-  libToast(`Deleted ${clipTitle(c)}.`, null, {
+  libToast(`Deleted ${clipTitle(c)}.${inDraft(path) ? ' A draft uses it.' : ''}`, null, {
     text: 'Undo',
     run: () => {
       goingAway.delete(path);
       if (!L.data.clips.some(x => x.path === path)) L.data.clips.splice(at < 0 ? 0 : at, 0, c);
       L.mine++; renderLibrary(true);
       if (spaceDraw) spaceDraw(); // (deleted in Free Up Space: back in its list)
-      if (window.qtIsOpen && window.qtIsOpen()) window.qtJoin.back(c); // (it was in the strip of joined clips)
+      if (window.qtIsOpen && window.qtIsOpen()) window.qtJoin.back(c); // (it was one of the combined clips)
       if (leave && window.qtIsOpen()) openQuickTrim(c); // deleted in the editor: it opens again
     },
     gone: async () => {
@@ -2651,13 +2667,13 @@ async function trashClips(list, leave) {
   if (!list.length) return;
   stopPreview();
   if (list.length === 1 && L.deleteMode !== 'delete') return deleteLater(list[0], leave);
-  const n = list.length, size = fmtSize(list.reduce((s, c) => s + c.size, 0));
+  const n = list.length, size = fmtSize(list.reduce((s, c) => s + c.size, 0)), used = list.filter(c => inDraft(c.path)).length;
   if (!(await confirmBox({
     title: n === 1 ? 'Delete this clip?' : `Delete ${n} clips?`,
     names: [...list.slice(0, n > 3 ? 2 : 3).map(clipTitle), ...(n > 3 ? [`and ${n - 2} more`] : [])], // which ones, as on their cards
-    body: L.deleteMode === 'delete'
+    body: (L.deleteMode === 'delete'
       ? (n === 1 ? `The clip (${size}) will be permanently deleted.` : `${n} clips (${size}) will be permanently deleted.`)
-      : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`,
+      : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`) + (used ? (n === 1 ? ' A draft uses it.' : ` ${used === 1 ? 'One of them is' : `${used} of them are`} used in a draft.`) : ''),
   })) || !(await mayDelete(list))) return;
   L.deleting = list; // (a clip renamed in the editor gets its new file name as it closes)
   if (leave) await leave();
@@ -2775,11 +2791,12 @@ let byTab = false, byKey = null; // byKey: what got the focus with the keyboard
 window.addEventListener('focusin', e => { byKey = MK.used ? e.target : null; });
 window.addEventListener('keydown', e => { if (e.key === 'Tab') byTab = true; }, true);
 window.addEventListener('pointermove', () => { byTab = false; }, { capture: true, passive: true });
-function keyClip() {
-  const a = document.activeElement, focused = a && a === byKey ? a._clip : null;
-  const under = document.querySelector('#libgrid .clip:hover');
-  return byTab ? focused : (under && under._clip) || focused;
+function keyCard() {
+  const a = document.activeElement, focused = a && a === byKey && a._clip ? a : null;
+  return byTab ? focused : document.querySelector('#libgrid .clip:hover') || focused;
 }
+const keyClip = () => { const el = keyCard(); return el && el._clip; };
+const draftOf = () => { const el = keyCard(); return D.on && el ? el._draft : null; };
 // Find...: the search box, from the editor too
 async function findClips() {
   await showLibrary();
@@ -2796,16 +2813,17 @@ function libKey(e) {
     e.preventDefault();
     const c = keyClip();
     if (L.sel.size) trashClips(selected());
+    else if (c && draftOf()) deleteDraft(draftOf());
     else if (c) trashClips([c]);
     return true;
   }
   if (!typing && k === 'f2') {
     const c = L.sel.size ? L.sel.size === 1 && selected()[0] : keyClip();
-    if (c) { e.preventDefault(); renameClip(c); return true; }
+    if (c) { e.preventDefault(); if (draftOf()) renameDraft(draftOf()); else renameClip(c); return true; }
   }
   if (!typing && ctrl && k === 'c' && !String(window.getSelection())) {
     const c = keyClip();
-    if (L.sel.size || c) { e.preventDefault(); copyClips(L.sel.size ? selected() : [c]); return true; }
+    if (L.sel.size || c) { e.preventDefault(); if (draftOf()) makeDraft(draftOf(), 'clipboard'); else copyClips(L.sel.size ? selected() : [c]); return true; }
   }
   if (k === 'escape') {
     if (!$('ctxmenu').hidden) { hideMenu(); previewUnderMouse(); }

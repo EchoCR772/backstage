@@ -597,6 +597,8 @@ const names = jsonStore('names.json'), people = jsonStore('people.json');
 const kept = jsonStore('kept.json');
 // starred clips (Favorites on Home), keyed like names.json so a star follows the clip through renames
 const favs = jsonStore('favorites.json');
+// Combined videos by their id: drafts, and what the exported ones were made of (done), so they can be changed again
+const combined = jsonStore('combined.json');
 const allPeople = () => people.all();
 // A clip's key for names.json and kept.json: Discord's info, else Encore's encore_id (0.9.36+; follows the
 // clip through renames, moves and Replace original), else its size and date
@@ -985,19 +987,20 @@ async function markTags(src, what) {
   const parts = lib ? path.relative(lib.path, src).split(path.sep) : [];
   const f = clipFacts(path.basename(src), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind);
   return {
-    backstage: f.kind === 'export' ? 'export' : what, backstage_kind: f.type || '', backstage_origin: f.origin || '',
+    backstage: f.kind === 'export' || f.kind === 'combined' ? 'export' : what, backstage_kind: f.type || '', backstage_origin: f.origin || '',
     backstage_game: f.rawGame && f.rawGame !== 'Other' ? f.rawGame : '', backstage_date: String(Math.round(f.date)),
   };
 }
 const tagArgs = tags => [...MARK, ...Object.entries(tags).flatMap(([k, v]) => (v ? ['-metadata', `${k}=${v}`] : []))];
 const markFor = (src, what) => markTags(src, what).catch(() => ({ backstage: what })).then(tagArgs);
-// a joined video: what all its clips have in common, and the date of the newest
-async function markJoined(paths) {
+// a combined video: which one it is, what all its clips have in common, and the date of the newest
+async function markJoined(paths, id) {
+  const mine = { backstage: 'export', backstage_combined: combinedId(id) ? id : '1' };
   try {
     const all = await Promise.all(paths.map(p => markTags(p, 'export'))), same = k => (all.every(t => t[k] === all[0][k]) ? all[0][k] : '');
-    return tagArgs({ backstage: 'export', backstage_kind: same('backstage_kind') || 'clip', backstage_origin: same('backstage_origin'),
+    return tagArgs({ ...mine, backstage_kind: same('backstage_kind') || 'clip', backstage_origin: same('backstage_origin'),
       backstage_game: same('backstage_game'), backstage_date: String(Math.max(...all.map(t => +t.backstage_date || 0)) || Date.now()) });
-  } catch (e) { return tagArgs({ backstage: 'export' }); }
+  } catch (e) { return tagArgs(mine); }
 }
 // every sound track copied, except kinds that don't belong in an MP4 (a WebM's Vorbis, an MKV's uncompressed sound)
 const tracksAsTheyAre = info => ['-c:a', 'copy', ...info.audio.flatMap((a, i) => (/^(vorbis|pcm_)/i.test(a.codec || '') ? [`-c:a:${i}`, 'aac', `-b:a:${i}`, '192k'] : []))];
@@ -1340,7 +1343,7 @@ async function intoPlace(out, make) {
     return { ...r, out };
   } finally { state.part = null; }
 }
-// Several clips as one video, one after another as they're saved (trims, sound, effects, speed). o = { paths, as, dest, target }
+// Several clips as one video, one after another as they're saved (trims, sound, effects, speed). o = { paths, edits, as, dest, target, id, name }
 async function qtJoin(o) {
   const { as, dest } = o, audioOnly = as === 'audio', t0 = Date.now(), ext = audioOnly ? '.mp3' : '.mp4';
   const paths = (Array.isArray(o.paths) ? o.paths : []).filter(p => typeof p === 'string');
@@ -1357,7 +1360,7 @@ async function qtJoin(o) {
     jobs.push({ src: p, ...j, used: edits[i] === undefined ? undefined : (edits[i] || {}).fx || null });
   }
   if (audioOnly && jobs.every(j => !j.sources.length && !(j.fx && j.fx.sounds.length))) throw new Error('These clips have no sound, or all of it is muted.');
-  const first = jobs[0], name = (first.title ? fileNameFor(first.title) || safeName(first.title) : outName(first.src, null).replace(/_trim$/, '')) + '_combined';
+  const first = jobs[0], name = fileNameFor(cleanTitle(o.name)) || (first.title ? fileNameFor(first.title) || safeName(first.title) : outName(first.src, null).replace(/_trim$/, '').replace(/_combined( \(\d+\))?$/, '')) + '_combined';
   let out;
   if (dest === 'clipboard' || dest === 'temp') out = path.join(tempDir('copy'), name + ext);
   else {
@@ -1379,7 +1382,7 @@ async function qtJoin(o) {
     };
   });
   try {
-    const mark = await markJoined(paths), enc = audioOnly ? null : await pickEncoder();
+    const mark = await markJoined(paths, o.id), enc = audioOnly ? null : await pickEncoder();
     const r = await intoPlace(out, async making => {
       const x = await joinclips.join({ parts, work, out: making, target, mark, audioOnly, progress, job: state,
         atOnce: enc && enc.name === 'libx264' ? 2 : 3, // (a graphics card has room for more than the processor does)
@@ -1601,6 +1604,7 @@ async function readAsides() {
 function asideMoved(p, to) { for (const r of asides.values()) if (samePath(r.now, p)) { r.now = to; try { saveAside(r); } catch (e) { /* its drive is gone */ } } }
 // why a trimmed clip can't be shortened without losing something, or null
 async function notShortened(p) {
+  if (inDraft(p)) return 'a draft uses it';
   const e = editFor(p);
   if (!e || !(+e.out > +e.in)) return "it isn't trimmed";
   if (cleanFx(e.fx)) return 'it has effects, which only an export keeps';
@@ -1654,6 +1658,7 @@ function followFile(p, to, again) {
     if (all[ek]) { all[tk] = all[ek]; delete all[ek]; saveEdits(); } else if (all[tk] && !again) { delete all[tk]; saveEdits(); }
     if (sil[ek]) { sil[tk] = sil[ek]; delete sil[ek]; silence.save(); } else if (sil[tk] && !again) { delete sil[tk]; silence.save(); }
   }
+  for (const x of Object.values(combined.all()).flatMap(r => r.items)) if (editKey(x.path) === ek) { x.path = to; combined.save(); }
   // the thumbnail too (same size and date, new path)
   try {
     const st = fs.statSync(to), idx = loadIndex(), a = thumbKey(p, st), b = thumbKey(to, st);
@@ -2110,7 +2115,7 @@ const looksLikeTab = n => /^\(\d+\)\s/.test(n) || SITES.test(n) || /\s-\s*$/.tes
 // the exe when it doesn't know the game ("peak.exe")
 const gameName = folder => folder.replace(/\.exe$/i, '').replace(/\s{2,}/g, ': ').trim() || 'Other';
 // What a clip is. kind = its badge: discord | replay (NVIDIA Instant Replay) | echo (Encore's replay) |
-// recording | export (made by Backstage) | other. type = the top filter: clip | recording | null.
+// recording | export (made by Backstage) | combined (several clips in one) | other. type = the top filter: clip | recording | null.
 // Every recorder marks its files its own way (Discord's info box, NVIDIA's names, Encore's tags);
 // a new recorder gets its own line here. Old exports are named "..._trim"; new ones carry Backstage's tags.
 const typeOfKind = k => (k === 'discord' || k === 'replay' || k === 'echo' ? 'clip' : k === 'recording' ? 'recording' : null);
@@ -2126,11 +2131,11 @@ function classify(name, meta, tags, k, source) {
   tags = tags || {};
   const exported = tags.backstage === 'export' || source === 'trimmed' || (!(k && k.kind) && /_trim\d*\.\w+$/i.test(name)); // (a file Backstage renamed can be called anything)
   const was = k && k.kind ? k.kind : clipKind(name, meta, tags, source);
-  const kind = exported ? 'export' : was;
+  const kind = !exported ? was : tags.backstage_combined ? 'combined' : 'export';
   // Backstage's marker (exports, replaced originals) says what the original was, wherever the file goes
   const marked = tags.backstage && (tags.backstage_kind === 'clip' || tags.backstage_kind === 'recording') ? tags.backstage_kind : null;
   const type = marked || (k && k.type) || typeOfKind(was);
-  return { kind, type, edited: kind === 'export' || tags.backstage === 'replaced' };
+  return { kind, type, edited: exported || tags.backstage === 'replaced' };
 }
 
 // Discord, NVIDIA or Encore - also for trims, whose names keep the original's
@@ -2294,7 +2299,7 @@ async function fileFacts(full, name, st) {
     const t = /\.(mp4|m4v|mov)$/i.test(name) ? await readMp4Tags(full, st.size) : null;
     e.tags = {};
     // Encore's (its file contract: one-line values up to 200 characters, unknown tags ignored) and Backstage's own
-    for (const k of ['encore_kind', 'encore_game', 'encore_game_exe', 'encore_id', 'backstage', 'backstage_kind', 'backstage_origin', 'backstage_game', 'backstage_date']) if (t && t[k]) e.tags[k] = String(t[k]).slice(0, 200);
+    for (const k of ['encore_kind', 'encore_game', 'encore_game_exe', 'encore_id', 'backstage', 'backstage_kind', 'backstage_origin', 'backstage_game', 'backstage_date', 'backstage_combined']) if (t && t[k]) e.tags[k] = String(t[k]).slice(0, 200);
     if (t && Object.keys(t).some(k => k.startsWith('encore_'))) e.tags.encore = '1'; // any encore_ tag: Encore made it (a recovered file has only encore_id)
     if (t || !/\.(mp4|m4v|mov)$/i.test(name)) {
       e.tagsV = 3; // only now: another read of the same clip must not find it without its tags
@@ -2327,7 +2332,7 @@ function clipFacts(name, st, e, folder, source) {
   const exe = !tags.backstage_game && !(k && k.game) && tags.encore_game_exe ? tags.encore_game_exe : '';
   // (a kept game came from the old file name: it still counts as that, so a cut-short one still finds its full name)
   const ofName = k && k.game ? !tags.backstage_game && !tags.encore_game : !named && (folder === null || folder === undefined) && !!dn;
-  return { date, game, rawGame, exe, fromName: !(meta && meta.app) && ofName, ...c, origin };
+  return { date, game, rawGame, exe, fromName: !(meta && meta.app) && ofName, ...c, origin, combined: c.kind === 'combined' ? tags.backstage_combined : null };
 }
 const SOURCES = new Set(['discord', 'nvidia', 'encore']);
 
@@ -2354,7 +2359,7 @@ async function scanFolder(root, kind, out, progress, roots) {
       const f = clipFacts(d.name, st, e, folder, kind);
       out.push({
         path: full, root, url: pathToFileURL(full).href, name: d.name, sub, date: f.date, size: st.size, mtime: Math.round(st.mtimeMs),
-        source: kind, kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, gameName: f.game, rawGame: f.rawGame, exe: f.exe, fromName: f.fromName,
+        source: kind, kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, combined: f.combined, gameName: f.game, rawGame: f.rawGame, exe: f.exe, fromName: f.fromName,
         duration: e.error ? null : (e.duration || null), users: meta ? meta.users : [], edit: editFor(full),
         title: names.all()[key] || null, fav: !!favs.all()[key], id: unread || !st.size ? null : clipId(key, st), birth: st.birthtimeMs,
       });
@@ -2437,6 +2442,22 @@ function followMoved(clips) {
   if (changed) { saveEditsSoon(); for (const c of clips) c.edit = editFor(c.path); }
 }
 
+// Clips in drafts are found again the same way: the file is gone from where it was, and exactly one is that clip.
+function followCombined(clips) {
+  const items = Object.values(combined.all()).flatMap(r => r.items);
+  if (!items.length) return;
+  const at = new Map(clips.map(c => [editKey(c.path), c])), same = new Map();
+  for (const c of clips) if (c.id) same.set(c.id, same.has(c.id) ? null : c); // (null: more than one)
+  for (const x of items) {
+    const here = at.get(editKey(x.path));
+    if (here) { if (!x.clip && here.id) { x.clip = here.id; combined.save(); } continue; }
+    const to = x.clip && same.get(x.clip);
+    if (!to || fs.existsSync(x.path) || !fs.existsSync(path.parse(x.path).root)) continue;
+    x.path = to.path;
+    combined.save();
+  }
+}
+
 let scanning = null;
 async function scanLibrary() {
   const folders = await libFolders();
@@ -2447,6 +2468,7 @@ async function scanLibrary() {
   const roots = folders.filter(f => !f.missing).map(f => f.path);
   for (const f of folders) if (!f.missing) await scanFolder(f.path, f.kind, clipsOut, progress, roots);
   followMoved(clipsOut);
+  followCombined(clipsOut);
   const listed = new Set(clipsOut.map(c => editKey(c.path)));
   for (const k of lastSeen.keys()) if (!listed.has(k)) lastSeen.delete(k); // (files that are gone)
   for (const c of clipsOut) { delete c.id; delete c.birth; }
@@ -2976,6 +2998,29 @@ ipcMain.handle('qt-wave', wrap(async (_e, p, dur, buckets, tracks) => {
   return { peaks: await waveform(p, dur, Math.max(50, Math.min(4000, buckets | 0)), tracks) };
 }));
 ipcMain.handle('qt-edit', wrap(async (_e, p, e) => { if (!allowed(p)) throw new Error('Not a library clip.'); setEdit(p, e); return {}; }));
+// ---------- combined videos (drafts.js keeps them) ----------
+const combinedId = id => typeof id === 'string' && /^c\d[a-z0-9]{6,30}$/.test(id);
+const inDraft = p => Object.values(combined.all()).some(r => !r.done && r.items.some(x => samePath(x.path, p)));
+function saveCombined(r) {
+  if (!r || !combinedId(r.id) || !Array.isArray(r.items) || r.items.length < 2) throw new Error("That can't be saved.");
+  const all = combined.all(), had = all[r.id], was = new Map((had ? had.items : []).map(x => [editKey(x.path), x.clip]));
+  all[r.id] = {
+    id: r.id, name: cleanTitle(r.name) || null, made: had ? had.made : Date.now(), changed: Number(r.changed) || Date.now(), done: !!r.done,
+    level: r.level === 'edit' ? 'edit' : 'trim', at: r.at | 0, t: Number(r.t) || 0,
+    items: r.items.filter(x => x && typeof x.path === 'string').slice(0, 50)
+      .map(x => ({ path: x.path, clip: x.clip || clipOf(x.path) || was.get(editKey(x.path)) || null, edit: x.edit || null, dur: Number(x.dur) || 0 })),
+  };
+  combined.save();
+}
+// all of them, and the clips in them that aren't in a clip folder (opened from somewhere else)
+ipcMain.handle('combined', wrap(async () => {
+  const list = Object.values(combined.all()), outside = [];
+  for (const p of new Set(list.flatMap(r => r.items.map(x => x.path)))) if (!inLibrary(p) && fs.existsSync(p)) { try { outside.push(await clipFor(p)); } catch (e) { /* it shows as missing */ } }
+  return { list, outside };
+}));
+ipcMain.handle('combined-save', wrap(async (_e, r) => { saveCombined(r); return {}; }));
+ipcMain.on('combined-now', (ev, r) => { try { saveCombined(r); } catch (e) { /* nothing to keep */ } ev.returnValue = true; });
+ipcMain.handle('combined-delete', wrap(async (_e, id) => { if (combinedId(id)) { delete combined.all()[id]; combined.save(); } return {}; }));
 ipcMain.on('qt-edit-now', (ev, p, e) => { if (allowed(p)) setEdit(p, e); ev.returnValue = true; });
 const whileBusy = async fn => {
   state.busy++;
@@ -3319,7 +3364,7 @@ async function clipFor(p) {
   const f = clipFacts(path.basename(p), st, e, null, lib && lib.kind);
   return {
     path: p, root: lib ? lib.path : null, url: pathToFileURL(p).href, name: path.basename(p), sub: '', date: f.date, size: st.size,
-    source: lib ? lib.kind : 'file', kind: f.kind, type: f.type, edited: f.edited, origin: f.origin,
+    source: lib ? lib.kind : 'file', kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, combined: f.combined,
     gameName: meta && meta.app ? cleanGame(meta.app) : f.fromName || f.game !== 'Other' ? f.game : lib ? '' : 'Opened file', game: '', duration: e.duration || null,
     users: meta ? meta.users : [], edit: editFor(p), title: names.all()[nameKey(st, meta, e.tags)] || null, fav: !!favs.all()[nameKey(st, meta, e.tags)], external: !lib,
   };

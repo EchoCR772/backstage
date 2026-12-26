@@ -7,6 +7,7 @@
 // What's added on top of a clip (text, music...) belongs to that clip and moves with it. With `on` it runs on past the
 // clip's end, over the ones after it (carried). A sound that does stays where it is when the clips under it change
 // places (mutate).
+// From two clips on it saves itself as a draft (drafts.js) with every change, until it's exported.
 // Uses the page's shared helpers from app.js / library.js, like quicktrim.mjs.
 import { GpuPlayer } from './gpuplayer.mjs';
 import { cutPts, emptyFx } from './fx.mjs';
@@ -17,11 +18,12 @@ const AHEAD = 4; // seconds before a clip ends that the next one is made ready
 
 export function createJoin(ctx) {
   const { Q, goClip, play, pause } = ctx;
-  // items: [{ clip, edit (undefined: as saved with the clip, null: the whole clip), base (how the clip was saved then) }]
-  // cur: the one that's open; next: the one being opened; left: the strip from before the editor was closed
-  const J = { items: [], cur: null, next: null, left: null, all: false, adding: false, made: false, pre: null, was: null, going: false, kept: new Map(), els: [], line: '',
+  // items: [{ clip, edit (undefined: as saved with the clip, null: the whole clip) }]
+  // cur: the one that's open; next: the one being opened
+  // rec: what it's saved as: { id, name, done (exported), body (what was saved last), lost (clips that are missing now) }
+  const J = { items: [], cur: null, next: null, rec: null, wasRec: null, saving: 0, all: false, adding: false, pre: null, was: null, going: false, kept: new Map(), els: [], line: '',
     hist: [], future: [], snap: null, quiet: false, at: null };
-  const entry = (clip, edit, base) => ({ clip, edit, base });
+  const entry = (clip, edit) => ({ clip, edit });
   const box = $('qtjoin');
   const tiles = h('div', 'qj-tiles'), sum = h('div', 'qj-sum'), add = h('button', 'qj-add'), playAll = h('button', 'qj-link');
   const total = h('b'), clear = h('button', 'qj-link', 'Clear'), playText = h('span', '', 'Play all');
@@ -47,9 +49,8 @@ export function createJoin(ctx) {
   // two saved edits, compared (what main adds to one, and the effects' pictures, don't count)
   const sig = e => { if (!e) return ''; const { at, clip, twins, ...x } = e; return JSON.stringify(x, (k, v) => (k === 'png' || k === 'sig' ? undefined : v)); };
   function keepEdit(x, e) {
-    if (x.edit === undefined) { const b = sig(fresh(x.clip).edit); if (sig(e) === b) return; x.base = b; }
+    if (x.edit === undefined && sig(e) === sig(fresh(x.clip).edit)) return;
     x.edit = e;
-    J.made = false;
   }
   function lenOf(x) {
     if (isOpen(x)) return ctx.outLen();
@@ -108,8 +109,10 @@ export function createJoin(ctx) {
   }
   // all of them (or in another order, while one is dragged): each starts where the one before ends
   function layout(order, saved) {
-    if (!joined() || (!saved && !J.items.includes(cur()))) return null;
-    const list = (order || J.items).map(x => view(x, saved));
+    return !joined() || (!saved && !J.items.includes(cur())) ? null : place(order || J.items, saved);
+  }
+  function place(items, saved) {
+    const list = items.map(x => view(x, saved));
     let total = 0;
     for (const v of list) { v.at = total; v.len = Math.max(0, v.b - v.a); total += v.len; }
     return { list, i: list.findIndex(v => v.x === cur()), total };
@@ -209,11 +212,11 @@ export function createJoin(ctx) {
   }
   // For main's qt-join: each clip's edit. What runs on is added to the clips it runs over, with its picture drawn at
   // that clip's size.
-  async function forExport() {
+  async function forExport(items = J.items) {
     const out = [];
-    for (const x of J.items) if (!metas.get(keyOf(x.clip.path))) { await know(x.clip.path); if (!holds(x.clip.path) && !(Q.clip && samePathR(Q.clip.path, x.clip.path))) T.qtClose(x.clip.path); }
-    const lay = layout(null, true);
-    for (const [i, x] of J.items.entries()) {
+    for (const x of items) if (!metas.get(keyOf(x.clip.path))) { await know(x.clip.path); if (!holds(x.clip.path) && !(Q.clip && samePathR(Q.clip.path, x.clip.path))) T.qtClose(x.clip.path); }
+    const lay = place(items, true);
+    for (const [i, x] of items.entries()) {
       const v = lay.list[i], on = carried(lay, i), mt = metas.get(keyOf(x.clip.path));
       const bare = v.fx.layers.some(l => ctx.needsPic(l) && !l.png);
       if (!on.layers.length && !on.sounds.length && !bare) { out.push(x.edit); continue; }
@@ -222,7 +225,7 @@ export function createJoin(ctx) {
       e.fx.layers = [...e.fx.layers.filter(l => !added(l) || !hiddenIn(v, l)), ...on.layers.map(l => ({ ...structuredClone(l), start: Math.max(l.start, v.a) }))];
       e.fx.sounds = [...e.fx.sounds.filter(s => !mutedIn(v, s)), ...on.sounds.map(s => ({ ...structuredClone(fromStart(s, v.a)), on: true }))];
       e.fx.vtracks = []; e.fx.atracks = [];
-      await ctx.draw(e.fx.layers, mt && mt.width ? mt : Q.info, e.fx.crop);
+      await ctx.draw(e.fx.layers, mt.width ? mt : Q.info || { width: 1920, height: 1080 }, e.fx.crop);
       out.push(e);
     }
     return out;
@@ -230,7 +233,7 @@ export function createJoin(ctx) {
 
   // ---------- undo ----------
   // One history for all of it, in Trim and Edit alike: which clips, in which order, and each one's edit.
-  const shot = () => ({ items: J.items.map(x => ({ x, edit: x.edit, base: x.base })), cur: cur() });
+  const shot = () => ({ items: J.items.map(x => ({ x, edit: x.edit })), cur: cur() });
   const sameEdit = (a, b) => a === b || (a !== undefined && b !== undefined && sig(a) === sig(b));
   function note() {
     if (!joined() || J.quiet) return;
@@ -239,10 +242,10 @@ export function createJoin(ctx) {
       J.hist.push(w);
       if (J.hist.length > STEPS) J.hist.shift();
       J.future = [];
-      J.made = false;
     }
     J.snap = s;
     ctx.tools();
+    storeSoon();
   }
   async function back(from, to) {
     if (J.quiet || J.going || Q.goal || Q.exporting) return;
@@ -256,6 +259,7 @@ export function createJoin(ctx) {
         const b = s.before, x = J.items.find(y => samePathR(y.clip.path, b.path));
         if (x && !isOpen(x) && await go(x, true) === false) return;
         J.items = []; J.cur = J.next = J.was = null; J.hist = []; J.future = []; J.snap = null;
+        forget();
         ctx.holding();
         ctx.goBack(b);
         render();
@@ -263,9 +267,8 @@ export function createJoin(ctx) {
       }
       to.push(J.snap);
       const c = cur(), had = new Map(J.items.map(x => [x, x.edit]));
-      for (const p of s.items) { p.x.edit = p.edit; p.x.base = p.base; }
+      for (const p of s.items) p.x.edit = p.edit;
       J.items = s.items.map(p => p.x);
-      J.made = false;
       const diff = J.items.filter(x => had.has(x) && !sameEdit(had.get(x), x.edit)), stays = c && J.items.includes(c);
       if (stays && diff.includes(c)) ctx.restore(editOf(c));
       // the clip the change was on is shown
@@ -274,9 +277,60 @@ export function createJoin(ctx) {
       J.snap = s;
       render();
       ctx.tools();
+      storeSoon();
     } finally { J.quiet = false; }
   }
   const undo = () => back(J.hist, J.future), redo = () => back(J.future, J.hist);
+
+  // ---------- saved as a draft ----------
+  const plain = e => (e ? JSON.parse(sig(e)) : null); // (its pictures are drawn again when it's made)
+  function parts() {
+    const mine = J.items.map(x => { const m = metas.get(keyOf(x.clip.path)); return { path: x.clip.path, edit: plain(editOf(x)), dur: (isOpen(x) && Q.dur) || fresh(x.clip).duration || (m && m.dur) || 0 }; }), all = mine.slice();
+    for (const l of J.rec.lost) all.splice(Math.min(l.i, all.length), 0, l.part); // (missing clips keep their place)
+    return { all, at: Math.max(0, all.indexOf(mine[J.items.indexOf(cur() || J.last)])) };
+  }
+  const bodyOf = (list = parts().all) => JSON.stringify(list.map(x => [x.path, x.edit]));
+  function storeSoon() { clearTimeout(J.saving); J.saving = setTimeout(store, 300); }
+  // place: also when only the place in it changed (which clip is open, and where)
+  function store(place, now) {
+    clearTimeout(J.saving); J.saving = 0;
+    if (!joined()) return;
+    if (!J.rec) J.rec = { id: newDraftId(), name: null, done: false, body: '', lost: [] };
+    const { all, at } = parts(), body = bodyOf(all), same = body === J.rec.body;
+    if (same && (J.rec.done || !place)) return;
+    if (J.rec.done) J.rec = { ...J.rec, id: newDraftId(), done: false }; // changed after the export: that's a new one
+    J.rec.body = body;
+    saveDraft({ id: J.rec.id, name: J.rec.name, done: false, level: Q.level, at, t: cur() && Q.info ? Q.t : 0, items: all }, now);
+  }
+  // it isn't one any more: cleared, or back to one clip (an exported one stays known)
+  function forget() {
+    clearTimeout(J.saving); J.saving = 0;
+    const r = J.rec;
+    J.rec = null;
+    if (r && !r.done) dropDraft(r.id);
+    return r;
+  }
+  // A saved one, as it was left. A clip that's missing keeps its place in it, for when it's back.
+  function resume(r) {
+    const items = [], lost = [], other = [];
+    let open = null;
+    r.items.forEach((x, i) => {
+      const clip = draftClip(x.path);
+      if (!clip) { lost.push({ i, part: x }); return; }
+      const e = draftEdit(x, clip);
+      if (e === undefined) other.push(clipTitle(clip));
+      items.push(entry(clip, e === undefined || sig(e) === sig(clip.edit) ? undefined : e));
+      if (i === r.at) open = items[items.length - 1];
+    });
+    if (items.length < 2) return null;
+    fill(items, null, false, { id: r.id, name: r.name, done: r.done, body: '', lost });
+    J.rec.body = bodyOf();
+    clearTimeout(J.saving); J.saving = 0;
+    J.last = J.next = open || items[0];
+    if (other.length) libToast(`${other.length === 1 ? `${other[0]} is` : `${other.length} clips are`} a different file now, so ${other.length === 1 ? 'its trim starts' : 'their trims start'} over.`, '', { ms: 8000 });
+    J.at = open ? r.t : null;
+    return J.next.clip;
+  }
 
   // opens one of them at a moment of it (clip time); the picture that's there stays until the new one is ready
   async function goItem(x, t) {
@@ -295,11 +349,12 @@ export function createJoin(ctx) {
   const paths = () => [...new Set(J.items.map(x => x.clip.path))];
   // new strip, or one that's back: the open clip takes its place in it
   // begun: made from the clip that's open: undo can go back to only that clip
-  function fill(items, open, begun) {
+  function fill(items, open, begun, rec) {
     drop();
+    if (J.saving) store(); // (the one that was here)
     ctx.save(); // (the open clip's last change is still its own)
     const before = begun ? ctx.before() : null;
-    J.items = items; J.was = null; J.all = J.adding = J.made = false; J.kept.clear();
+    J.items = items; J.rec = rec || null; J.was = null; J.all = J.adding = false; J.kept.clear();
     J.cur = Q.clip ? open || items[at(Q.clip.path)] || null : null;
     J.hist = before ? [{ before }] : []; J.future = []; J.snap = null;
     // changes from Edit that aren't saved yet come along, and stay unsaved with the clip itself
@@ -309,23 +364,31 @@ export function createJoin(ctx) {
     render();
     note();
   }
-  // Joining the same clips again after leaving the editor: their trims from before are still there, unless the clip
-  // itself was changed since
+  // the same clips in the same order as a draft: that one goes on
   function start(clips) {
-    const left = J.left || [], still = x => { if (x.edit !== undefined && sig(fresh(x.clip).edit) !== x.base) x.edit = undefined; return x; };
-    const mine = left.length && left.every(x => clips.some(c => samePathR(c.path, x.clip.path)));
-    const seen = mine ? left.filter((x, i) => left.findIndex(y => y.clip.path === x.clip.path) === i) : [];
-    J.left = null;
-    if (mine && seen.length === clips.length && seen.every((x, i) => samePathR(x.clip.path, clips[i].path))) { fill(left.map(still)); return; }
-    fill(clips.map(clip => { const x = seen.find(y => samePathR(y.clip.path, clip.path)); return entry(clip, x ? still(x).edit : undefined, x && x.base); }));
+    const once = r => r.items.filter((x, i) => r.items.findIndex(y => samePathR(y.path, x.path)) === i); // (one can be in it twice)
+    const is = r => once(r).length === clips.length && once(r).every((x, i) => samePathR(x.path, clips[i].path));
+    const r = drafts().filter(is).sort((a, b) => b.changed - a.changed)[0], open = r && resume(r);
+    if (open) { libToast('Picked up from Drafts.', '', { text: 'Start Over', run: () => { if (J.rec && J.rec.id === r.id) { forget(); again(clips); } } }); return open; }
+    fill(clips.map(c => entry(c)));
+    return clips[0];
   }
-  function changed() { J.made = false; drop(); render(); note(); }
+  // from the start: each clip as it's saved
+  async function again(clips) {
+    const items = clips.map(c => entry(fresh(c))), here = Q.clip && items.find(x => samePathR(x.clip.path, Q.clip.path));
+    J.cur = null; // (its last change was the old one's)
+    fill(items, here || null);
+    if (here && Q.info) ctx.show(fresh(here.clip).edit || null);
+    if (items[0] !== here) await go(items[0], true);
+  }
+  function changed() { drop(); render(); note(); }
   // the strip goes; the clip that stays open is itself again, as it's saved
   function end() {
     drop();
     const x = cur();
     if (x) ctx.save(); // (the last change was still the strip's)
-    J.items = []; J.cur = J.next = J.was = null; J.all = J.adding = false; J.kept.clear();
+    if (J.saving) store();
+    J.items = []; J.rec = null; J.cur = J.next = J.was = null; J.all = J.adding = false; J.kept.clear();
     J.hist = []; J.future = []; J.snap = null;
     if (x && x.edit !== undefined && Q.info) ctx.show(fresh(x.clip).edit || null);
     ctx.holding();
@@ -333,9 +396,10 @@ export function createJoin(ctx) {
   }
   // the same with a way back, when something was changed in it
   function endUndo(text) {
-    const x = cur(), all = J.items;
+    ctx.save();
+    const x = cur(), all = J.items, rec = forget();
     end();
-    if (all.some(y => y.edit !== undefined)) libToast(text, '', { text: 'Undo', run: () => { if (!J.items.length && Q.clip) fill(all, x && samePathR(x.clip.path, Q.clip.path) ? x : null); } });
+    if (all.some(y => y.edit !== undefined)) libToast(text, '', { text: 'Undo', run: () => { if (!J.items.length && Q.clip) fill(all, x && samePathR(x.clip.path, Q.clip.path) ? x : null, false, rec && { ...rec, body: '' }); } });
   }
   function put(c) {
     if (has(c.path) || J.items.length >= JOIN_MAX) return;
@@ -353,7 +417,7 @@ export function createJoin(ctx) {
       const e = x.edit && structuredClone(x.edit), f = e && e.fx;
       // (what runs on isn't doubled: it's over this one already)
       if (f) for (const k of ['layers', 'sounds']) { f[k] = f[k].filter(l => !l.on); for (const l of f[k]) l.id = id(); }
-      J.items.splice(J.items.indexOf(x) + 1, 0, entry(x.clip, e, x.base));
+      J.items.splice(J.items.indexOf(x) + 1, 0, entry(x.clip, e));
     });
   }
   async function take(x) {
@@ -552,9 +616,10 @@ export function createJoin(ctx) {
     unhover();
     c = fresh(c);
     if (edit ? !on() : !shown()) {
-      const old = J.items, me = entry(Q.clip), items = i ? [me, entry(c)] : [entry(c), me];
+      const old = J.items, rec = J.rec, me = entry(Q.clip), items = i ? [me, entry(c)] : [entry(c), me];
+      if (old.length > 1) store();
       fill(items, me, true);
-      if (old.length > 1) libToast('Started a new one with this clip.', '', { text: 'Undo', run: () => { end(); fill(old); } });
+      if (old.length > 1) libToast('Started a new one with this clip. The other one is in Drafts.', '', { text: 'Undo', run: () => { forget(); end(); fill(old, null, false, rec); } });
       return true;
     }
     mutate(() => J.items.splice(i, 0, entry(c)));
@@ -686,6 +751,19 @@ export function createJoin(ctx) {
     // the open clip with another one after it
     beside: c => { const me = entry(Q.clip); fill([me, entry(fresh(c))], me, true); },
     count: () => J.items.length, items: () => J.items.map(x => x.clip.path), adding: () => J.adding, shown,
+    // a draft (or an exported one) opens: the clip to open first, null when too many of its clips are missing
+    resume, placed: () => { J.at = J.next = null; },
+    // to be made: which one it is (its file is marked with that) and its name
+    rec: () => { store(); return J.rec ? { id: J.rec.id, name: J.rec.name } : {}; },
+    // an exported video: no draft any more
+    exported: () => { if (!J.rec || !joined()) return; store(); J.rec.done = true; const r = D.list.find(x => x.id === J.rec.id); if (r) saveDraft({ ...r, done: true }); },
+    // the open clip is about to be put away, or (now) the window is closing: also where it was left
+    keepPlace: now => { if (!joined()) return; ctx.save(); store(true, now); },
+    // a draft made from its card
+    exportOf: async r => {
+      const items = r.items.flatMap(x => { const c = draftClip(x.path); return c ? [entry(c, draftEdit(x, c))] : []; });
+      return { id: r.id, name: r.name, paths: items.map(x => x.clip.path), edits: await forExport(items) };
+    },
     // for main's qt-join: undefined is the clip as it's saved
     edits: () => J.items.map(x => x.edit),
     // the editor loads a clip: its place in the strip, if it has one
@@ -703,30 +781,37 @@ export function createJoin(ctx) {
     // pictures and sound of the timeline, kept while the strip is there
     keep: tab => { if (tab && tab.clip && has(tab.clip.path)) J.kept.set(tab.clip.path, { peaks: tab.peaks, strip: tab.strip, stripW: tab.stripW }); },
     keptFor: p => J.kept.get(p) || {},
-    made: () => { J.made = true; },
-    // Leaving the editor ends the join. Not copied or exported yet: the clips stay ticked on Home, in this order.
-    // Joining them again brings back their trims (start), until the app is closed.
+    // Leaving the editor ends it; what it is stays in Drafts. True when there's something there to go on with.
     leave: () => {
-      const items = J.items, back = items.length > 1 && !J.made ? paths() : [];
+      if (joined()) store();
+      const left = joined() && !!J.rec && !J.rec.done;
       end();
-      if (items.length > 1) J.left = items;
-      return back;
+      return left;
     },
-    moved: move => { for (const x of new Set([...J.items, ...J.left || [], ...J.was || []])) move(x.clip); if (J.items.length) render(); },
+    moved: move => {
+      const same = J.rec && joined() && bodyOf() === J.rec.body;
+      for (const x of new Set([...J.items, ...J.was || []])) move(x.clip);
+      if (J.rec) for (const l of J.rec.lost) move(l.part);
+      if (same) J.rec.body = bodyOf();
+      if (J.items.length) render();
+    },
     gone: under => {
-      const was = J.items;
+      const was = J.items, rec = J.rec;
       J.items = was.filter(x => !under(x.clip.path));
       if (J.items.length === was.length) return;
+      if (J.rec) for (const [i, p] of was.map(x => ({ path: x.clip.path, edit: plain(editOf(x)), dur: fresh(x.clip).duration || 0 })).entries()) if (under(p.path)) J.rec.lost.push({ i, part: p }); // (still shown in the draft, as missing)
       J.hist = []; J.future = []; J.snap = null; // (undo can't bring a deleted clip back in)
       if (!J.items.length) end(); else changed(); // (one left: see render)
-      J.was = was;
+      J.was = was; J.wasRec = rec;
       return Promise.all([...freed]); // main lets go of the files first
     },
     // a deleted clip came back (Undo): in its old place, if the strip wasn't changed since
     back: c => {
       const was = J.was, rest = was ? was.filter(x => !samePathR(x.clip.path, c.path)) : [];
       if (!was || rest.length === was.length || (J.items.length ? rest.length !== J.items.length || rest.some((x, n) => x !== J.items[n]) : rest.length > 1)) return;
-      fill(was, cur());
+      const rec = J.rec || J.wasRec;
+      if (rec) rec.lost = rec.lost.filter(l => !samePathR(l.part.path, c.path));
+      fill(was, cur(), false, rec);
     },
     // the clip to open when the open one is deleted
     next: () => {

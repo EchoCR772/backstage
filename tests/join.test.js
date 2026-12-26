@@ -180,12 +180,12 @@ async function strip(w, ex) {
   await w.click('.qj-add'); await w.waitForTimeout(200);
   check((await items(w)).length === 4 && /^4 clips/.test(await foot(w)), 'Add this puts it in', await items(w));
 
-  // leaving with a join that wasn't made yet: the clips are still ticked, in order
+  // leaving with one that wasn't made yet: it's a draft (tests/drafts.test.js), and no clips are ticked
   const last = await items(w);
   await w.evaluate(() => window.qtHide()); await w.waitForTimeout(700); await name(w);
-  n = await numbers(w);
-  check(last.every((k, i) => n[k] === String(i + 1)), 'back on Home they are still ticked in that order', [last, n]);
-  await w.click('#selclear'); await w.waitForTimeout(200);
+  n = await w.evaluate(() => [L.sel.size, drafts().map(r => r.items.map(x => x.path))]);
+  check(n[0] === 0 && n[1].some(d => d.length === 4 && d.every((p, i) => p === file[last[i]])), 'back on Home it is in Drafts, in that order', [last, n]);
+  await w.evaluate(() => { for (const r of drafts()) dropDraft(r.id); renderGrid(false, true); });
 }
 
 // what's changed while joining stays in the join
@@ -264,7 +264,9 @@ async function own(w, ex, ud) {
   check(await saved('red') === '1,4,1,false' && await span() === '2,4', 'closing the window leaves the clip alone too', [await saved('red'), await span()]);
   await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500);
   await set('red', { in: 0, out: 6, speed: 2 }); await reload(); await again();
-  check(await span() === '0,6' && await lens() === '0:03,0:04', "a clip that was changed since comes in with its new trim", [await span(), await lens()]);
+  check(await span() === '2,4' && await lens() === '0:02,0:04', "a clip that was changed since: the draft stays as it was", [await span(), await lens()]);
+  await w.click('.toastbtn'); await w.waitForTimeout(600);
+  check(await span() === '0,6' && await lens() === '0:03,0:04', 'Start Over: it comes in with its new trim', [await span(), await lens()]);
   await w.click('.qj-tile >> nth=0 >> .qj-x', { force: true }); await ready(w, 'gold');
   check(!(await shown(w, '#qtjoin')) && await saved('red') === '0,6,2,false', 'down to one clip the join ends', await saved('red'));
   await w.evaluate(() => window.qtHide()); await w.waitForTimeout(400);

@@ -60,7 +60,15 @@ const JN = createJoin({
   holding: () => { const edit = Q.level === 'edit'; Q.hold = edit && manualSave() && !JN.cur(); Q.editBase = edit && Q.info ? snapNow() : null; qbox.classList.toggle('manual', manualSave() && !JN.cur()); showSaveState(); },
 });
 window.qtJoin = JN; // Home's Join, the card menu and the tests
-window.startJoin = async clips => { if (!Q.visible) Q.level = 'trim'; JN.start(clips); await openQuickTrim(clips[0]); };
+window.startJoin = async clips => { if (!Q.visible) Q.level = 'trim'; const lv = Q.level, c = JN.start(clips); Q.level = lv; await opening(c); };
+// a draft goes on where it was left, and an exported one can be changed again
+window.openCombined = async r => {
+  if (Q.visible && !(await qtHide())) return; // kept editing
+  Q.level = r.level;
+  const c = JN.resume(r);
+  if (c) await opening(c);
+};
+async function opening(c) { try { await openQuickTrim(c); } finally { JN.placed(); } }
 const qpct = t => (Q.dur ? t / Q.dur * 100 : 0);
 let tabSeq = 0;
 
@@ -154,15 +162,17 @@ async function closeTab(tab, quiet) {
   if (Q.exporting && tab === Q.loaded) await stopExport(); // (its clip is being deleted: leaving has asked before)
   const i = Q.tabs.indexOf(tab);
   if (i < 0) return;
+  if (!quiet && tab === Q.tab) JN.keepPlace();
   const away = tab === Q.loaded ? unload() : null;
   Q.tabs.splice(i, 1);
   if (tab === Q.tab) {
     Q.tab = null;
     if (!quiet) {
-      const again = JN.leave();
-      FX.unload();
-      if (again.length) { L.sel.clear(); for (const p of again) L.sel.add(p); showSel(); }
+      const draft = JN.leave();
+      FX.unload(); FX.forget();
       showEditor(false); navCommit();
+      if (L.data) renderGrid(false, true); // (Drafts, and its button)
+      if (draft && !D.on) libToast('Saved in Drafts.', '', { text: 'Show', run: async () => { await showLibrary(); if (Q.visible) return; L.game = 'all'; renderSide(); showDrafts(); }, ms: 6000 });
     }
   }
   if (!quiet) await away; // saved and let go of (a new name is on the file by now)
@@ -269,7 +279,7 @@ async function load(tab, el) {
   Q.hist = []; Q.future = []; Q.snap = snapNow(); JN.note(); FX.renderTools();
   startFrames();
   // the clips before and after this one in the list are checked next, for stepping through them
-  for (const d of [1, -1]) { const n = neighbor(d); if (n && n.origin === 'encore' && n.kind !== 'export' && n.size > 0) T.silenceFirst(n.path); }
+  for (const d of [1, -1]) { const n = neighbor(d); if (n && n.origin === 'encore' && !isExport(n) && n.size > 0) T.silenceFirst(n.path); }
 }
 async function allowSounds() {
   const snd = [...FX.sounds(), ...FX.carriedSounds()];
@@ -578,6 +588,7 @@ window.addEventListener('beforeunload', e => {
   // a change from the last moment (its save is still waiting, or drawing its pictures)
   if (!Q.hold && Q.saveTimer && Q.clip && Q.info && !JN.cur()) T.qtEditNow(Q.clip.path, editState());
   else if (Q.unsaved && Q.lastSave) T.qtEditNow(Q.lastSave.clip.path, Q.lastSave.e);
+  JN.keepPlace(true);
   if (closeOk || !window.qtDirty()) return; // (through window so the tests can close the app)
   e.preventDefault(); e.returnValue = '';
   window.qtCanClose().then(ok => { if (ok) { closeOk = true; window.close(); } });
@@ -1413,6 +1424,7 @@ const working = text => {
 const leftRunning = () => { if (window.exportLeft) status('The export from before the restart is still running. Try again in a moment.', '', 5000); return window.exportLeft; };
 async function exportAs(as, dest, target) {
   if (!Q.loaded || !Q.info || Q.exporting || leftRunning()) return;
+  if (D.job) { status('A draft is still being made. Try again in a moment.', '', 5000); return; } // (from its card)
   pause();
   const joined = JN.on() ? JN.items() : null; // the strip's clips as one video, or this clip
   Q.exporting = dest === 'clipboard' ? 'copy' : 'export'; // (before anything is waited for: a double-click made two files)
@@ -1421,7 +1433,7 @@ async function exportAs(as, dest, target) {
   await flushSave();
   // Copy Video is usually ready already; only show progress if it takes a moment
   const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Combining ${joined.length} clips...` : dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
-  const r = joined ? await T.qtJoin({ paths: joined, edits: await JN.forExport(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
+  const r = joined ? await T.qtJoin({ paths: joined, ...JN.rec(), edits: await JN.forExport(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
   clearTimeout(slow);
   Q.exporting = false;
   $('qt').classList.remove('busy');
@@ -1430,7 +1442,7 @@ async function exportAs(as, dest, target) {
   if (!r.ok) { done({ title: "Couldn't " + (dest === 'clipboard' ? 'copy it' : 'export it'), detail: r.error, cls: 'err', ms: 15000 }); return; }
   if (r.cancelled) { status(dest === 'clipboard' ? 'Stopped. Nothing was copied.' : 'Export stopped.', '', 5000); return; }
   const file = r.out.split(/[\\/]/).pop();
-  if (joined) JN.made();
+  if (joined && dest !== 'clipboard' && as === 'video') JN.exported();
   if (dest === 'clipboard') {
     done({ title: as === 'audio' ? 'Audio copied' : 'Copied', detail: `${file}  ·  ${fmtSize(r.size)}`,
       warn: r.size > discordBytes() && as !== 'audio' ? `Over ${discordSize()}: ${discordTier()[2]}.${target ? '' : ` Try Copy under ${discordSize()}.`}` : 'Paste into Discord with Ctrl+V.', ms: 9000 });
@@ -1541,6 +1553,7 @@ $('qtmore').onclick = e => {
     { icon: 'export', text: 'Export Audio File', run: () => exportAs('audio', 'save') },
     '-',
     { icon: 'edit', text: 'Rename', run: editTitle },
+    ...(!JN.cur() && combinedOf(libClip()) ? [{ icon: 'join', text: 'Edit Combined Clips', run: () => openDraft(combinedOf(libClip())) }] : []),
     { icon: 'star', text: favNow() ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([libClip()], !favNow()) },
     ...(JN.cur() ? [] : [replaceItem()]),
   ], true);

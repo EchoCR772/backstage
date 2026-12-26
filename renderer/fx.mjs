@@ -2328,6 +2328,8 @@ export function createFx(ctx) {
       return k;
     },
     needsPic: l => OVER.has(l.type),
+    // the editor was left: other clips combined next start with all of them in view
+    forget() { F.st = null; F.gv = null; F.fitAll = false; F.carry = { layers: [], sounds: [] }; F.carrySig = ''; F.songs = null; },
     unload(many) { if (!many) resetThumbs(); F.sel = null; F.tool = null; F.drag = null; clearInk(); levels.replaceChildren(); edit.replaceChildren(); edit.dataset.key = ''; F.drawKey = ''; },
   };
 }
