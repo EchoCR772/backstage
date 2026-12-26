@@ -2129,7 +2129,7 @@ function afterTrash(r, what) {
 // ---------- confirm before deleting (styled like Discord's) ----------
 
 // a Discord-style dialog; with `value` it has a text box and resolves to its text (null = cancelled)
-function confirmBox({ title, body, ok = 'Delete', danger = true, value, placeholder }) {
+function confirmBox({ title, body, names = [], ok = 'Delete', danger = true, value, placeholder }) {
   return new Promise(resolve => {
     hideTip(); hideMenu();
     const ov = h('div', 'modal-ov'), box = h('div', 'modal');
@@ -2137,7 +2137,7 @@ function confirmBox({ title, body, ok = 'Delete', danger = true, value, placehol
     const row = h('div', 'modal-btns');
     const cancel = h('button', 'mbtn', 'Cancel'), go = h('button', 'mbtn ' + (danger ? 'danger' : 'primary'), ok);
     row.append(cancel, go);
-    box.append(x, h('h2', '', title), h('p', '', body));
+    box.append(x, h('h2', '', title), ...names.map(t => h('div', 'modal-name', t)), h('p', '', body));
     let input = null;
     if (value !== undefined) {
       input = h('input', 'modal-in');
@@ -2203,6 +2203,7 @@ async function trashClips(list) {
   const n = list.length, size = fmtSize(list.reduce((s, c) => s + c.size, 0));
   if (!(await confirmBox({
     title: n === 1 ? 'Delete this clip?' : `Delete ${n} clips?`,
+    names: [...list.slice(0, n > 3 ? 2 : 3).map(clipTitle), ...(n > 3 ? [`and ${n - 2} more`] : [])], // which ones, as on their cards
     body: L.deleteMode === 'delete'
       ? (n === 1 ? `The clip (${size}) will be permanently deleted.` : `${n} clips (${size}) will be permanently deleted.`)
       : (n === 1 ? `This moves the clip (${size}) to the Recycle Bin, so you can still get it back.` : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`),

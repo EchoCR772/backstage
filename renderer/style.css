@@ -307,6 +307,8 @@ body.resizing *{user-select:none}
 .modal-ov.on .modal{opacity:1;transform:none}
 .modal h2{margin:0 32px 8px 0;font-size:20px;font-weight:700;color:#fff}
 .modal p{margin:0 0 22px;font-size:15px;line-height:1.4;color:var(--mute);user-select:text}
+.modal-name{font-size:15px;line-height:1.4;font-weight:600;color:var(--text);overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.modal-name+p{margin-top:6px}
 .modal-x{position:absolute;right:14px;top:14px;width:30px;height:30px;border:0;border-radius:6px;background:transparent;color:var(--mute);display:flex;align-items:center;justify-content:center;cursor:pointer;transition:color .15s ease,background .15s ease}
 .modal-x:hover{color:#fff;background:#2a292e}
 .modal-x .ico{width:20px;height:20px}

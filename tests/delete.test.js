@@ -33,7 +33,20 @@ const { launch, checker, OUT, FIX } = require('./helpers');
     await w.click('#ctxmenu >> text=Delete'); await w.waitForSelector('.modal-ov.on .mbtn.danger');
     const t1 = await w.$eval('.modal-ov.on .modal', e => e.textContent);
     check(/Recycle Bin/.test(t1) && !/Shift/.test(t1), 'default asks to move to the Recycle Bin, no Shift hint', t1);
+    const named = () => w.$$eval('.modal-ov.on .modal-name', e => e.map(x => x.textContent));
+    check((await named()).join() === await w.$eval('.clip >> nth=0', e => clipTitle(e._clip)), 'it names the clip', await named());
     await w.click('.modal-ov.on .mbtn:not(.danger)'); await w.waitForTimeout(300);
+
+    // several: the first few names, then how many more; a very long name stays inside the box
+    const ask = async n => { await w.evaluate(n => { trashClips(Array.from({ length: n }, (_, i) => ({ ...L.data.clips[0], path: 'none' + i, title: i ? 'Clip ' + (i + 1) : 'Long '.repeat(60) + 'x'.repeat(200) }))); }, n); await w.waitForSelector('.modal-ov.on'); await w.waitForTimeout(250); };
+    await ask(3);
+    check((await named()).slice(1).join() === 'Clip 2,Clip 3', 'three clips are all named', await named());
+    const fit = await w.evaluate(() => { const m = document.querySelector('.modal-ov.on .modal'), n = m.querySelector('.modal-name'), r = n.getBoundingClientRect(), b = m.getBoundingClientRect(); return { w: r.right <= b.right - 20, lines: Math.round(r.height / 21) }; });
+    check(fit.w && fit.lines === 2, 'a very long name takes two lines at most', fit);
+    await w.keyboard.press('Escape'); await w.waitForTimeout(300);
+    await ask(7);
+    check((await named()).slice(1).join() === 'Clip 2,and 5 more', 'more than that are counted', await named());
+    await w.keyboard.press('Escape'); await w.waitForTimeout(300);
 
     // Settings > Deleting > Delete permanently
     await w.keyboard.press('Control+Comma'); await w.waitForTimeout(500);
