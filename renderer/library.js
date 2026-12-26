@@ -919,10 +919,11 @@ function gamesOf(clips) {
 
 function renderSide() {
   const d = L.data;
-  const top = $('sidefixed'), box = $('games');
+  const top = $('sidefixed'), box = $('games'), was = rowOn();
   top.replaceChildren(); box.replaceChildren();
   const row = (name, count, av, on, click, title) => {
     const r = h('div', 'game' + (on ? ' on' : ''));
+    r.dataset.row = name;
     // collapsed sidebar: the name pops up right next to the picture, straight away (like Discord)
     r.dataset.railTip = name;
     // like Spotify: picture, name, and a quieter line underneath
@@ -950,7 +951,7 @@ function renderSide() {
   const here = d.clips.filter(c => inFolders(c) && kindHas(c, L.kind));
   // Home: back to the big cards (from the editor), or to the top of them
   const home = h('div', 'game home');
-  home.dataset.railTip = 'Home';
+  home.dataset.railTip = home.dataset.row = 'Home';
   const ht = h('div', 'gtext'); ht.append(h('span', 'gname', 'Home'));
   home.append(iconAvatar('home', '#1a191c'), ht);
   home.onclick = () => { if (window.qtIsOpen && window.qtIsOpen()) showLibrary(); else $('libscroll').scrollTo({ top: 0, behavior: 'smooth' }); };
@@ -967,6 +968,7 @@ function renderSide() {
     box.append(r);
   }
   if (!games.length && L.gq) box.append(h('div', 'gempty', 'No games match'));
+  rowsDrawn(top, was); rowsDrawn(box, was);
   $('gsorttext').textContent = L.gameSort === 'alpha' ? 'A-Z' : 'Recent';
 }
 
@@ -1910,7 +1912,7 @@ function fillMenu(m, items) {
   const checks = items.some(it => it && it.check !== undefined);
   for (const it of items) {
     if (it === '-') { m.append(h('div', 'msep')); continue; }
-    const b = h('button', it.cls || '');
+    const b = h('button', it.cls || ''); b.setAttribute('role', 'menuitem');
     if (checks) { const c = icoSpan(it.check ? 'check' : 'blank'); c.classList.add('mcheck'); b.append(c); }
     if (it.icon) b.append(icoSpan(it.icon));
     b.append(h('span', '', it.text));
@@ -1955,8 +1957,9 @@ function popOut(el, keepId) {
 function openMenu(x, y, items, alignRight, forName, cardEl) {
   if (!cardEl || preview.el !== cardEl) stopPreview();
   preview.menu = cardEl || null;
-  closeSub();
   const m = $('ctxmenu');
+  if (!inMenu(document.activeElement)) MK.from = document.activeElement;
+  closeSub();
   m.dataset.for = forName || ''; // set before measuring: some menus are narrower (CSS by data-for)
   fillMenu(m, items);
   m.hidden = false;
@@ -1965,6 +1968,8 @@ function openMenu(x, y, items, alignRight, forName, cardEl) {
   m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   popIn(m);
+  m.classList.toggle('keys', MK.used);
+  if (MK.used) menuItems(m)[0]?.focus(); // opened with the keyboard: it's on the first item right away
   if (cardEl && preview.el !== cardEl) schedulePreview(cardEl, cardEl._clip); // right-clicked before it started
 }
 function openSub(btn, items) {
@@ -2015,7 +2020,7 @@ function dropMenuCard() {
   if (preview.el === el) stopPreview();
 }
 const MENU_BUTTONS = ['appmenu', 'libsort', 'gsortbtn', 'gpsort', 'qtsavemenu', 'qtcopymenu', 'qtmore']; // buttons that open a menu; clicking one again closes it
-function hideMenu() { const m = $('ctxmenu'); if (!m.hidden) { popOut(m, true); m.hidden = true; } closeSub(); dropMenuCard(); for (const id of MENU_BUTTONS) { const b = $(id); if (b) b.classList.remove('open'); } }
+function hideMenu() { const m = $('ctxmenu'); if (MK.used && inMenu(document.activeElement)) menuFocusBack(); if (!m.hidden) { popOut(m, true); m.hidden = true; } closeSub(); dropMenuCard(); for (const id of MENU_BUTTONS) { const b = $(id); if (b) b.classList.remove('open'); } }
 // While any menu is open, a click outside it only closes it (like Discord): clicking the button that
 // opened it closes it, and clicking a card doesn't also open the clip. Every menu goes through
 // openMenu/#ctxmenu, so this covers all of them. A right-click elsewhere still opens that menu.
@@ -2031,6 +2036,78 @@ document.addEventListener('pointerdown', e => {
   setTimeout(() => window.removeEventListener('click', eat, true), 600);
 }, true);
 window.addEventListener('blur', hideMenu);
+
+// ---------- keys in menus and lists ----------
+// Menus: up/down (round the ends), Home/End, right opens a side menu, left closes it, Enter or Space picks.
+// Lists of rows (the games, Edit's tabs): one Tab stop each, up/down inside, Enter or Space picks. A list only
+// takes keys when it was reached with the keyboard: after a mouse click they stay the editor's.
+const MK = { used: false, from: null }; // used: the last input was a key; from: what had the focus before the menu
+const inMenu = a => !!a && !!a.closest('#ctxmenu,#ctxsub');
+const menuItems = m => [...m.querySelectorAll('button:not(:disabled)')];
+function menuFocusBack() {
+  const a = MK.from;
+  document.activeElement.blur();
+  if (a && a.isConnected && a !== document.body) a.focus({ preventScroll: true, focusVisible: true });
+}
+function stepIn(list, at, k) {
+  const n = list.length, i = list.indexOf(at);
+  if (k === 'Home') return list[0];
+  if (k === 'End') return list[n - 1];
+  return list[k === 'ArrowDown' ? (i + 1) % n : (i < 1 ? n : i) - 1];
+}
+function menuKey(e) {
+  const m = $('ctxmenu'), sub = $('ctxsub'), k = e.key, a = document.activeElement;
+  const inSub = !!sub && !sub.hidden && sub.contains(a), box = inSub ? sub : m, on = inMenu(a) ? a : null;
+  // where the mouse is counts as being on it
+  const at = on || (inSub ? null : m.querySelector('.subopen') || m.querySelector('button:hover'));
+  if (k === 'Tab') { hideMenu(); return false; }
+  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(k)) {
+    const to = stepIn(menuItems(box), at, k);
+    if (!to) return true;
+    if (!inSub) { closeSub(); for (const x of m.querySelectorAll('.subopen')) x.classList.remove('subopen'); }
+    m.classList.add('keys'); if (sub) sub.classList.add('keys');
+    to.focus();
+  } else if (k === 'ArrowRight' || (on && !inSub && on.classList.contains('hassub') && (k === 'Enter' || k === ' '))) {
+    if (inSub || !at || !at.classList.contains('hassub')) return true;
+    at.click();
+    $('ctxsub').classList.add('keys');
+    menuItems($('ctxsub'))[0]?.focus();
+  } else if (k === 'ArrowLeft') {
+    if (!inSub) return true;
+    m.querySelector('.subopen')?.focus();
+    closeSub(); for (const x of m.querySelectorAll('.subopen')) x.classList.remove('subopen');
+  } else if ((k === 'Enter' || k === ' ') && on) on.click();
+  else return false;
+  return true;
+}
+// rows drawn again (rowsDrawn) keep the focus where it was
+const ROWS = '#sidefixed,#games,#edittabs';
+function rowOn() { const a = document.activeElement; return a && a.dataset.row && a.closest(ROWS) ? { row: a.dataset.row, ring: a.matches(':focus-visible') } : null; }
+function rowsDrawn(box, was) {
+  const all = [...box.querySelectorAll('.game')];
+  const same = was && all.find(r => r.dataset.row === was.row), stop = same || all.find(r => r.classList.contains('on')) || all[0];
+  for (const r of all) { r.tabIndex = r === stop ? 0 : -1; r.setAttribute('role', 'button'); }
+  if (same) same.focus({ preventScroll: true, focusVisible: was.ring });
+}
+function rowKeys(e, a) {
+  const k = e.key;
+  if (k === 'Enter' || k === ' ') { a.click(); return true; }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(k)) return false;
+  const all = [...a.closest(ROWS).querySelectorAll('.game')];
+  const to = stepIn(all, a, k);
+  for (const r of all) r.tabIndex = r === to ? 0 : -1;
+  to.focus();
+  return true;
+}
+window.addEventListener('pointerdown', () => { MK.used = false; }, true);
+window.addEventListener('pointermove', () => { for (const id of ['ctxmenu', 'ctxsub']) $(id)?.classList.remove('keys'); }, { capture: true, passive: true });
+window.addEventListener('keydown', e => {
+  MK.used = true;
+  if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector('.modal-ov')) return;
+  const a = document.activeElement;
+  const done = !$('ctxmenu').hidden ? menuKey(e) : !!a && a.matches(':focus-visible') && !!a.dataset.row && !!a.closest(ROWS) && rowKeys(e, a);
+  if (done) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
 
 // ---------- files that don't have their clip's name yet ----------
 // After the update that renames files along with clips: one question about the clips named before it, with

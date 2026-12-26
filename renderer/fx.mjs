@@ -1677,10 +1677,10 @@ export function createFx(ctx) {
   function renderTabs() {
     const rail = $('edittabs');
     if (!rail) return;
-    const short = rail.classList.contains('short');
+    const short = rail.classList.contains('short'), was = rowOn();
     rail.replaceChildren(...TABS.map(([id, label, icon]) => {
       const r = h('div', 'game etab' + (id === F.tab && !F.panelOff ? ' on' : ''));
-      r.dataset.tab = id;
+      r.dataset.tab = r.dataset.row = id;
       if (short) r.dataset.railTip = label; // the rail has no room for the labels
       const av = h('div', 'gav ico-av'); av.append(icoSpan(icon));
       const txt = h('div', 'gtext'); txt.append(h('span', 'gname', label));
@@ -1688,6 +1688,7 @@ export function createFx(ctx) {
       r.onclick = () => pickTab(id);
       return r;
     }));
+    rowsDrawn(rail, was); // Tab reaches them, the arrow keys go through them
   }
   // all five fit above the timeline: in a short window the rows (and the rail's labels) give way
   if ($('edittabs')) new ResizeObserver(() => {

@@ -693,6 +693,10 @@ button:focus-visible,.clip:focus-visible{outline:2px solid var(--acc);outline-of
 #ctxsub[hidden]{display:none}
 #ctxsub button{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:transparent;border:0;padding:7px 10px;border-radius:6px;cursor:pointer;font-size:13px;color:var(--text)}
 #ctxsub button:hover:not(:disabled),#ctxmenu button.subopen{background:#28272b}
+/* with the arrow keys the item you're on looks like the one under the mouse, and the mouse's own waits until it moves */
+:is(#ctxmenu,#ctxsub).keys button:hover:not(.subopen,:focus-visible){background:transparent}
+:is(#ctxmenu,#ctxsub) button:focus-visible{outline:0;background:#28272b}
+.game:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 #ctxsub button:disabled{opacity:.45;cursor:default}
 #ctxsub .ico{width:16px;height:16px;color:var(--mute)}
 #ctxsub .mhint{margin-left:auto;padding-left:18px;color:var(--dim);font-size:12px}
