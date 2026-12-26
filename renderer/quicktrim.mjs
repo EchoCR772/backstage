@@ -1209,11 +1209,11 @@ function buildAudioRows() {
     row.append(head);
     if (g.open) {
       const sl = h('div', 'qt-aslider');
-      const r = h('input'); r.type = 'range'; r.min = 0; r.max = 200; r.step = 5; r.value = Math.round(g.vol * 100);
+      const r = h('input'); r.type = 'range'; r.min = 0; r.max = 200; r.step = 5; setRange(r, Math.round(g.vol * 100));
       const v = h('span', '', Math.round(g.vol * 100) + '%');
       r.oninput = () => { g.vol = r.value / 100; v.textContent = r.value + '%'; if (g.vol > 0) g.mute = false; applyGains(); row.querySelector('.qt-avol').textContent = Math.abs(g.vol - 1) > 0.001 ? r.value + '%' : ''; scheduleSave(); };
       r.onchange = () => { if (FX.selectedId() === 'row:' + g.key) FX.renderAll(); };
-      r.ondblclick = () => { r.value = 100; r.oninput(); };
+      r.ondblclick = () => { setRange(r, 100); r.oninput(); };
       sl.append(r, v);
       row.append(sl);
     }
@@ -1239,10 +1239,10 @@ function buildAudioRows() {
     row.append(head);
     if (x.open) {
       const sl = h('div', 'qt-aslider');
-      const r = h('input'); r.type = 'range'; r.min = 0; r.max = 200; r.step = 5; r.value = Math.round(x.vol * 100);
+      const r = h('input'); r.type = 'range'; r.min = 0; r.max = 200; r.step = 5; setRange(r, Math.round(x.vol * 100));
       const v = h('span', '', Math.round(x.vol * 100) + '%');
       r.oninput = () => { x.vol = r.value / 100; v.textContent = r.value + '%'; if (x.vol > 0) x.mute = false; applyGains(); row.querySelector('.qt-avol').textContent = Math.abs(x.vol - 1) > 0.001 ? r.value + '%' : ''; scheduleSave(); };
-      r.ondblclick = () => { r.value = 100; r.oninput(); };
+      r.ondblclick = () => { setRange(r, 100); r.oninput(); };
       sl.append(r, v);
       row.append(sl);
     }
@@ -1305,10 +1305,9 @@ function applyGains() {
 
 // listening volume (shared with the rest of the app; never changes the export)
 function showListen() {
-  $('qtlvol').value = Math.round(listenVol * 100);
+  for (const el of [$('qtlvol'), $('fsvol')]) setRange(el, Math.round(listenVol * 100));
   setIco($('qtlmute').firstElementChild, listenMute || !listenVol ? 'headphonesOff' : 'headphones');
   $('qtlmute').classList.toggle('off', listenMute);
-  $('fsvol').value = $('qtlvol').value;
   setIco($('fsmute').firstElementChild, listenMute || !listenVol ? 'headphonesOff' : 'headphones');
   $('fsmute').classList.toggle('off', listenMute);
 }

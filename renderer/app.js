@@ -4,6 +4,14 @@
 const T = window.trimmer;
 const $ = id => document.getElementById(id);
 
+// A slider's line is coloured up to its handle (--fill in style.css). Set a slider's value with setRange;
+// moving one with the mouse or the keys is caught here.
+function setRange(el, v) {
+  if (v !== undefined) el.value = v;
+  el.style.setProperty('--fill', (el.value - el.min) / (el.max - el.min) * 100 + '%');
+}
+document.addEventListener('input', e => { if (e.target.type === 'range') setRange(e.target); }, true);
+
 // ---------- icons ----------
 const S = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 const skip = (dir, n) => `<svg viewBox="0 0 24 24"><path ${S} d="${dir < 0 ? 'M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4v4h4' : 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4h-4'}"/><text x="${dir < 0 ? 12.3 : 11.7}" y="15.1" font-size="${n > 9 ? 6.6 : 7.5}" font-weight="700" text-anchor="middle" fill="currentColor" font-family="Segoe UI,sans-serif">${n}</text></svg>`;

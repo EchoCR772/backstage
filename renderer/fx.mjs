@@ -30,7 +30,7 @@ const r4 = v => Math.round(v * 10000) / 10000;
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
 
-export const COLORS = { speed: '#2dd4bf', zoom: '#f0b232', text: '#5865f2', image: '#23a55a', shape: '#eb459e', blur: '#00a8fc', draw: '#f57731', sound: '#a970ff' };
+export const COLORS = { speed: '#2dd4bf', zoom: '#f0b232', text: '#7c8cff', image: '#3dbb6e', shape: '#b5d84b', blur: '#2fb4ff', draw: '#ff8f45', sound: '#a970ff' };
 const NAMES = { speed: 'Speed', zoom: 'Zoom', text: 'Text', image: 'Picture', shape: 'Shape', blur: 'Blur', draw: 'Drawing', sound: 'Audio' };
 const ICON = { speed: 'speed', zoom: 'zoom', text: 'text', image: 'image', shape: 'shape', blur: 'blur', draw: 'draw', sound: 'music' };
 const OVER = new Set(['text', 'image', 'shape', 'draw']);
@@ -900,7 +900,7 @@ export function createFx(ctx) {
     const before = box.children.length;
     rangeRow(box, 'Volume', vol * 100, 0, 200, v => setVol(v / 100), '%');
     const r = box.children[before]; r.classList.add('fx-vol');
-    r.querySelector('input').ondblclick = e => { e.target.value = 100; e.target.oninput(); changed(); };
+    r.querySelector('input').ondblclick = e => { setRange(e.target, 100); e.target.oninput(); changed(); };
     const m = iconBtn(muted ? 'speakerOff' : 'speaker', muted ? 'Unmute' : 'Mute', toggleMute);
     m.classList.toggle('off', muted); r.append(m);
   }
@@ -920,7 +920,7 @@ export function createFx(ctx) {
     t0 = clamp(t0, 0, d - sp);
     F.v = { t0, t1: t0 + sp };
     const z = $('etlzoom');
-    if (z && document.activeElement !== z) z.value = zoomOf();
+    if (z && document.activeElement !== z) setRange(z, zoomOf());
     if (!quiet) renderTracks();
   }
   // the trim, with a little room either side
@@ -1814,7 +1814,7 @@ export function createFx(ctx) {
   }
   function rangeRow(box, label, val, min, max, set, unit = '', fmtv) {
     const r = h('div', 'fx-prow');
-    const inp = h('input'); inp.type = 'range'; inp.min = min; inp.max = max; inp.step = (max - min) <= 20 ? 0.5 : 1; inp.value = val;
+    const inp = h('input'); inp.type = 'range'; inp.min = min; inp.max = max; inp.step = (max - min) <= 20 ? 0.5 : 1; setRange(inp, val);
     const show = v => (fmtv ? fmtv(v) : Math.round(v) + unit);
     const v = h('span', 'fx-pval', show(val));
     inp.oninput = () => { set(+inp.value); v.textContent = show(+inp.value); bump(); edit.dataset.key = ''; };

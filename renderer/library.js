@@ -2082,8 +2082,7 @@ function showCardVol() {
   setIco($('cardmute').firstElementChild, L.sound ? 'speaker' : 'speakerOff');
   $('cardmute').title = L.sound ? 'Mute previews' : 'Unmute previews';
   $('cardmute').setAttribute('aria-pressed', String(L.sound));
-  $('cardvol').value = Math.round(L.cardVol * 100);
-  $('cardsound').style.setProperty('--v', L.cardVol * 100 + '%');
+  setRange($('cardvol'), Math.round(L.cardVol * 100));
   $('cardsound').classList.toggle('off', !L.sound);
 }
 // all the way down mutes, anything above unmutes; the level kept is the last one that could be heard
@@ -2091,7 +2090,7 @@ function setCardVol(v) {
   if (v > 0) L.cardVol = v;
   if (L.sound !== v > 0) setSound(v > 0);
   else { saveLibPrefs(); showCardVol(); }
-  if (v <= 0) { $('cardvol').value = 0; $('cardsound').style.setProperty('--v', '0%'); }
+  if (v <= 0) setRange($('cardvol'), 0);
   if (preview.video && !preview.video._rise) preview.video.volume = cardGain();
 }
 $('cardmute').onclick = () => setSound(!L.sound);
@@ -2873,6 +2872,16 @@ async function renderSettings() {
     }
     return c;
   };
+  // something that's on or off: one row with a switch
+  const switchRow = (name, note, on, set) => {
+    const row = h('button', 'setrow setopt' + (on ? ' on' : '')), t = h('div', 'settext');
+    t.append(h('div', 'setname', name), h('div', 'setpath wrap', note));
+    row.append(t, h('span', 'toggle'));
+    row.setAttribute('role', 'switch');
+    row.setAttribute('aria-checked', String(on));
+    row.onclick = () => { on = !on; row.classList.toggle('on', on); row.setAttribute('aria-checked', String(on)); set(on); };
+    return row;
+  };
   const after = async fn => { const x = await fn(); if (x && !x.ok) libToast(x.error, 'err'); L.dirty = true; L.thumbs.clear(); renderSettings(); };
 
   // clip folders
@@ -2910,14 +2919,8 @@ async function renderSettings() {
   // file names: Rename and Replace original rename the file itself (on by default)
   const fns = section('library', 'File names', 'Names you give clips are used for exports and copies.');
   const fnc = h('div', 'setcard');
-  for (const [id, name, note] of [[true, 'Rename the files too', 'Renaming a clip, or using Replace Original on a named clip, renames the video file too, so you can find it outside Backstage. A clip open in the editor is renamed when you leave it.'],
-    [false, 'Keep the original file names', 'Renaming a clip only changes its name in Backstage.']]) {
-    const row = h('button', 'setrow setopt' + (r.renameFiles === id ? ' on' : ''));
-    const t = h('div', 'settext'); t.append(h('div', 'setname', name), h('div', 'setpath wrap', note));
-    row.append(h('span', 'radio'), t);
-    row.onclick = async () => { if (r.renameFiles === id) return; await T.settingsSet({ renameFiles: id }); L.renameFiles = id; renderSettings(); };
-    fnc.append(row);
-  }
+  fnc.append(switchRow('Rename the files too', 'Renaming a clip, or Replace Original on a named clip, renames the video file too. An open clip is renamed when you leave it. Off: only the name in Backstage changes.',
+    r.renameFiles, async on => { L.renameFiles = on; await T.settingsSet({ renameFiles: on }); }));
   fns.append(fnc);
   // clips named before that, and the way back
   T.namesPlan().then(x => {
@@ -2936,10 +2939,10 @@ async function renderSettings() {
   });
 
   // hover previews
-  section('library', 'Hover previews', 'What a clip does when the mouse is on it.').append(choices([
-    [true, 'Play the clip', 'From the start of the trim. The speaker on a card turns the sound on.'],
-    [false, 'Just show the picture', 'You can still press the bar on a clip to look through it.'],
-  ], r.hoverPlay, async id => { await T.settingsSet({ hoverPlay: id }); useSettings({ ...r, hoverPlay: id }); renderSettings(); }));
+  const hvc = h('div', 'setcard');
+  hvc.append(switchRow('Play the clip', 'From the start of the trim. The speaker on a card turns the sound on. Off: just the picture, and you can still press the bar on a clip to look through it.',
+    r.hoverPlay, async on => { r.hoverPlay = on; useSettings(r); await T.settingsSet({ hoverPlay: on }); }));
+  section('library', 'Hover previews', 'What a clip does when the mouse is on it.').append(hvc);
 
   // skip length
   const sks = section('editing', 'Skip length', 'How far the skip buttons and the J and L keys move.');

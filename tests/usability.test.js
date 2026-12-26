@@ -45,11 +45,11 @@ const { launch, checker, FIX, OUT, gopLibrary } = require('./helpers');
     check(await inDialog(), 'a dialog with only text takes the focus too'); await key('Escape');
     await key('Control+Comma', 400); await key('Enter', 500);
     check(!(await isOpen()) && await w.evaluate(() => settingsOpen()), 'Enter in Settings leaves the clip behind it alone');
-    await w.focus('.setopt:not(.on) >> nth=0');
+    await w.focus('.setsec:has(h3:text-is("Updates")) .setopt:not(.on) >> nth=0');
     const picked = await w.evaluate(() => document.activeElement.textContent);
     await key('Enter', 400);
     check(await w.evaluate(() => document.activeElement.textContent) === picked, 'a setting picked with the keyboard keeps the focus');
-    await w.click('.setopt:has-text("Keep the original file names")'); await key('Escape', 400);
+    await key('Escape', 400);
 
     // ---- keys on clips ----
     await w.focus('#libgrid .clip'); await key('Tab', 50); await wait(250);

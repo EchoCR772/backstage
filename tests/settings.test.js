@@ -53,14 +53,25 @@ const { launch, checker, openDiscordClip, FIX, OUT } = require('./helpers');
 
     // ---- hover previews
     const a = async () => { await close(); await w.mouse.move(700, 60); await w.hover('#libgrid .clip >> nth=0'); await w.waitForTimeout(500); return w.$$eval('#libgrid .clip > video', v => v.length); };
-    check(await onOf('Hover previews') === 'Play the clip', 'hover previews are on by default');
-    await opt('Hover previews', 'Just show the picture');
+    const sw = sec => w.$eval(`.setsec:has(h3:text-is("${sec}")) [role=switch]`, e => ({ on: e.classList.contains('on'), aria: e.getAttribute('aria-checked'), x: Math.round(new DOMMatrix(getComputedStyle(e.querySelector('.toggle'), '::after').transform).e) }));
+    const is = (s, on) => s.on === on && s.aria === String(on) && s.x === (on ? 18 : 0);
+    const stored = k => w.evaluate(async x => (await T.settingsGet())[x], k);
+    check(is(await sw('Hover previews'), true), 'hover previews are on by default', await sw('Hover previews'));
+    await opt('Hover previews', 'Play the clip');
+    check(is(await sw('Hover previews'), false) && await stored('hoverPlay') === false, 'the switch turns them off and that is saved', await sw('Hover previews'));
     check(await a() === 0, 'off: hovering a clip shows just the picture');
     const trk = await w.$eval('#libgrid .clip .trk', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
     await w.mouse.move(trk.x, trk.y); await w.mouse.down(); await w.mouse.up(); await w.waitForTimeout(300);
     check(await w.$$eval('#libgrid .clip > video', v => v.length) === 1, 'the bar on the clip still works');
     await w.mouse.move(700, 60); await w.waitForTimeout(200);
-    await open(); await opt('Hover previews', 'Play the clip');
+    await open();
+    check(is(await sw('Hover previews'), false), 'Settings opened again shows it off', await sw('Hover previews'));
+    const files = await sw('File names');
+    await w.focus('.setsec:has(h3:text-is("File names")) [role=switch]'); await w.keyboard.press('Space'); await w.waitForTimeout(350);
+    check(is(await sw('File names'), !files.on) && await stored('renameFiles') === !files.on, 'File names is one switch, and Space works on it', { files, now: await sw('File names') });
+    await opt('File names', 'Rename the files too');
+    check(await stored('renameFiles') === files.on, 'and back');
+    await opt('Hover previews', 'Play the clip');
     check(await a() === 1, 'on again: it plays');
 
     // ---- skip length
@@ -70,6 +81,11 @@ const { launch, checker, openDiscordClip, FIX, OUT } = require('./helpers');
     check(await onOf('Skip length') === '5 seconds', '5 seconds picked');
     await close();
     await openDiscordClip(w);
+    // sliders are coloured up to the handle, whoever moves them
+    const fill = (id, v) => w.evaluate(([i, x]) => { const e = document.getElementById(i); if (x !== null) { e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); } return { v: +e.value, fill: parseFloat(e.style.getPropertyValue('--fill')) }; }, [id, v]);
+    const f0 = await fill('qtlvol', null), f1 = await fill('qtlvol', 30), f2 = await fill('fsvol', null);
+    check(f0.fill === f0.v && f1.fill === 30 && f2.v === 30 && f2.fill === 30, 'a slider is filled up to its handle, also when the value is set for it', { f0, f1, f2 });
+    await fill('qtlvol', f0.v);
     const t = () => w.evaluate(() => window.qtApi.t());
     const len = await w.evaluate(() => document.querySelector('#qt') && window.qtApi && L.list[0] && L.list[0].duration);
     await w.evaluate(() => window.qtApi.seekTo(0)); await w.waitForTimeout(200);
