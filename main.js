@@ -2968,7 +2968,20 @@ ipcMain.handle('qt-wave', wrap(async (_e, p, dur, buckets, tracks) => {
 }));
 ipcMain.handle('qt-edit', wrap(async (_e, p, e) => { if (!allowed(p)) throw new Error('Not a library clip.'); setEdit(p, e); return {}; }));
 ipcMain.on('qt-edit-now', (ev, p, e) => { if (allowed(p)) setEdit(p, e); ev.returnValue = true; });
-const whileBusy = async fn => { state.busy++; try { return await fn(); } finally { state.busy--; } };
+const whileBusy = async fn => {
+  state.busy++;
+  let r = null;
+  try { return r = await fn(); } finally {
+    state.busy--;
+    if (left && !state.busy) { // the page that started it is gone: the one there now says how it went
+      left = false;
+      renamesLeft();
+      const out = r && r.out && state.outputs.has(r.out) ? r.out : null;
+      leftDone = { ok: !!r, cancelled: !!(r && r.cancelled), out, copied: !!out && inside(copyDir(), out) };
+      if (pageReady && win && !win.isDestroyed()) { win.webContents.send('left-done', leftDone); leftDone = null; }
+    }
+  }
+};
 ipcMain.handle('qt-export', wrap((_e, o) => whileBusy(() => qtExport(o || {}))));
 ipcMain.handle('qt-join', wrap((_e, o) => whileBusy(() => qtJoin(o || {}))));
 ipcMain.handle('qt-replace', wrap((_e, o) => whileBusy(() => qtReplace(o || {}))));
@@ -3952,15 +3965,40 @@ function createWindow() {
   win.webContents.on('console-message', e => {
     if (e.level === 'error') log('error (window):', String(e.message).slice(0, 1500));
   });
-  win.webContents.on('render-process-gone', (_e, d) => log('window crashed:', d && d.reason));
+  win.webContents.on('render-process-gone', (_e, d) => { log('window crashed:', d && d.reason); if (!d || d.reason !== 'clean-exit') pageCrashed(); });
   // Windows is shutting down or signing out: quitting doesn't get to its last steps then
   win.on('session-end', saveAll);
   win.on('focus', lookForRecorders);
   log(`started ${APP_NAME} ${app.getVersion()} on Windows ${os.release()}${app.isPackaged ? '' : ' (test build)'}`);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // a video the app was started with (opened from Explorer)
-  win.webContents.once('did-finish-load', () => { pageReady = true; if (pendingOpen) { openInWindow(pendingOpen); pendingOpen = null; } });
+  win.webContents.on('did-finish-load', () => { pageReady = true; if (pendingOpen) { openInWindow(pendingOpen); pendingOpen = null; } });
 }
+// The page went down (it was an empty window until the app was closed and opened by hand): it starts again by itself
+// once. If that doesn't last, starting it over and over wouldn't help, so then it asks.
+const CRASH_AGAIN = 10 * 60 * 1000;
+let crashedAt = 0, restarted = false;
+let left = false, leftDone = null; // an export the page before was waiting for still runs; how it went, until a page is there to say it
+function pageCrashed() {
+  if (quitting || !win || win.isDestroyed()) return;
+  pageReady = false;
+  // what only that page could have closed or copied
+  qtFiles.clear(); closeUnusedFds();
+  if (fitJob) stopJob(fitJob);
+  if (state.busy) left = true; else renamesLeft();
+  const again = Date.now() - crashedAt < CRASH_AGAIN;
+  crashedAt = Date.now();
+  const start = () => { if (quitting || !win || win.isDestroyed()) return; restarted = true; win.webContents.reload(); };
+  if (!again) { setTimeout(start, 200); return; }
+  dialog.showMessageBox(win, {
+    type: 'error', title: APP_NAME, message: `${APP_NAME} stopped working again.`,
+    detail: 'Your clips and saved edits are safe. If this keeps happening, use Help > Report a Problem after starting again.',
+    buttons: ['Start Again', `Close ${APP_NAME}`], defaultId: 0, cancelId: 1, noLink: true,
+  }).then(r => { if (r.response === 0) start(); else app.quit(); });
+}
+const renamesLeft = () => { for (const j of [...pendingNames.values()]) renamePending(j.p); };
+// asked by the page once it has started: was that after a crash, and is an export from before still running?
+ipcMain.handle('restarted', () => { const r = { restarted, busy: left, done: leftDone }; restarted = false; leftDone = null; return r; });
 const TITLE_H = 40;
 let pendingOpen = null, pageReady = false;
 async function openInWindow(f) {

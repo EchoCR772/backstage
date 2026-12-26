@@ -3115,5 +3115,22 @@ async function renderSettings() {
 }
 
 // ---------- start ----------
+// After a crash the app starts this page again. An export the old page had started goes on; until it's done no other
+// one can start (window.exportLeft), and then this page says how it went.
+window.exportLeft = false;
+T.restarted().then(r => {
+  if (!r.restarted) return;
+  window.exportLeft = r.busy;
+  libToast(`${T.appName} ran into a problem and started again. Your saved edits are safe.${r.busy ? ' Your export goes on.' : ''}`, null, { text: 'Report', run: problemBox, ms: 15000, gone: () => { if (r.done) sayLeft(r.done); } });
+});
+function sayLeft(r) {
+  window.exportLeft = false;
+  if (r.cancelled) return;
+  if (!r.ok) libToast("The export from before the restart didn't finish. Try it again.", 'err');
+  else if (r.copied) libToast('Copied after all. Paste into Discord with Ctrl+V.');
+  else libToast('The export from before the restart is done.', null, r.out ? { text: 'Show in folder', run: () => T.reveal(r.out), ms: 12000 } : null);
+  loadLibrary();
+}
+T.onLeftDone(sayLeft);
 loadLibrary();
 navCommit();

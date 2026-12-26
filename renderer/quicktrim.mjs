@@ -1358,8 +1358,10 @@ const working = text => {
 };
 
 // ---------- copy / export ----------
+// one from before the page started again (see the end of library.js)
+const leftRunning = () => { if (window.exportLeft) status('The export from before the restart is still running. Try again in a moment.', '', 5000); return window.exportLeft; };
 async function exportAs(as, dest, target) {
-  if (!Q.loaded || !Q.info || Q.exporting) return;
+  if (!Q.loaded || !Q.info || Q.exporting || leftRunning()) return;
   pause();
   const joined = JN.on() ? JN.items() : null; // the strip's clips as one video, or this clip
   Q.exporting = dest === 'clipboard' ? 'copy' : 'export'; // (before anything is waited for: a double-click made two files)
@@ -1392,7 +1394,7 @@ $('qtreveal').onclick = () => { if (Q.clip) T.libAction('reveal', Q.clip.path); 
 
 // replace the original with the trimmed clip (asks first)
 async function replaceOriginal() {
-  if (!Q.loaded || !Q.info || Q.exporting) return;
+  if (!Q.loaded || !Q.info || Q.exporting || leftRunning()) return;
   const trimmed = Q.tin > 0.01 || Q.tout < Q.dur - 0.01;
   if (!trimmed) { done({ title: 'Nothing to replace', detail: 'Trim the clip first.', cls: 'err', ms: 5000 }); return; }
   if (FX.hasVisual()) { done({ title: 'Replace Original only trims', detail: 'Crop, zoom, text and the other picture effects need an export. Hide or remove them first.', cls: 'err', ms: 8000 }); return; }

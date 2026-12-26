@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('trimmer', {
   libResetFolders: () => ipcRenderer.invoke('lib-reset-folders'),
   onLibChanged: cb => ipcRenderer.on('lib-changed', () => cb()),
   onClipMoved: cb => ipcRenderer.on('clip-moved', (_e, x) => cb(x)),
+  restarted: () => ipcRenderer.invoke('restarted'),
+  onLeftDone: cb => ipcRenderer.on('left-done', (_e, r) => cb(r)),
   onSaveFailed: cb => ipcRenderer.on('save-failed', (_e, m) => cb(m)),
   onLibProgress: cb => ipcRenderer.on('lib-progress', (_e, n) => cb(n)),
   libOpenFolder: p => ipcRenderer.invoke('lib-open-folder', p),
