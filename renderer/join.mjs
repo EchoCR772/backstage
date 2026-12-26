@@ -213,6 +213,8 @@ export function createJoin(ctx) {
   };
 
   function render() {
+    const held = over; // (a clip is being held over the strip)
+    unhover();
     if (J.items.length === 1 && Q.level !== 'edit') { end(); return; } // (the others were deleted while Edit was open)
     const show = shown(), was = !box.hidden;
     box.hidden = !show;
@@ -235,7 +237,80 @@ export function createJoin(ctx) {
     showOpen(show && !J.adding);
     frame();
     if (was !== show) ctx.resized();
+    if (held) hover(...held);
   }
+
+  // ---------- a clip dragged in from the list beside the editor ----------
+  // Over the picture or the timeline a gap opens where it will go. With no strip yet, one lies over the top of the
+  // timeline, with the open clip in it. (library.js: a card's drag, its own or the system's one that can also go to
+  // other programs.)
+  const slot = h('div', 'qj-slot', 'Drop to join');
+  const main = document.querySelector('.qt-main');
+  let over = null; // where the mouse is while the gap is showing
+  const canDrop = () => Q.level !== 'edit' && !!Q.info && !Q.exporting && J.items.length < JOIN_MAX && !document.body.classList.contains('qtfull');
+  function hover(x, y) {
+    const r = main.getBoundingClientRect();
+    if (!canDrop() || x < r.left || x >= r.right || y < r.top || y >= r.bottom) { unhover(); return false; }
+    const first = !over;
+    over = [x, y];
+    if (first) {
+      if (!shown()) { // only while it's over the editor
+        box.classList.add('peek'); box.hidden = false;
+        tiles.replaceChildren(tile({ clip: Q.clip, edit: undefined }, 0));
+        tiles.firstChild._len.textContent = fmtLen(ctx.outLen());
+        tiles.firstChild.classList.add('on');
+      }
+      tiles.style.setProperty('--n', tiles.children.length + 1);
+      tiles.append(slot);
+    }
+    const t = tiles.getBoundingClientRect(), all = [...tiles.children].filter(el => el !== slot);
+    let i = all.length;
+    if (y >= t.top - 8 && y <= t.bottom + 8) {
+      if (x > t.right - 24) tiles.scrollLeft += 12; else if (x < t.left + 24) tiles.scrollLeft -= 12; // near an end of a long strip it scrolls along
+      // (where the tiles would be without the gap, so that it doesn't jump back and forth)
+      const at = x - t.left + tiles.scrollLeft, gone = slot.offsetWidth + 7, k = [...tiles.children].indexOf(slot);
+      i = all.findIndex((el, n) => at < el.offsetLeft - (n >= k ? gone : 0) + el.offsetWidth / 2);
+      if (i < 0) i = all.length;
+    }
+    if (all[i] ? slot.nextElementSibling !== all[i] : tiles.lastElementChild !== slot) { if (all[i]) all[i].before(slot); else tiles.append(slot); }
+    if (i === all.length) tiles.scrollLeft = tiles.scrollWidth; // (the end is in view)
+    return true;
+  }
+  function unhover() {
+    if (!over) return;
+    over = null;
+    slot.remove();
+    if (box.classList.contains('peek')) { box.classList.remove('peek'); box.hidden = true; tiles.replaceChildren(); }
+    else tiles.style.setProperty('--n', J.els.length);
+  }
+  // let go there: true when it went in. The clip can be in the strip already: then it's another part of it
+  function dropIn(c, x, y) {
+    if (!hover(x, y)) return false;
+    const i = [...tiles.children].indexOf(slot), left = tiles.scrollLeft;
+    unhover();
+    c = fresh(c);
+    if (!shown()) {
+      const same = samePathR(c.path, Q.clip.path), pair = i ? [Q.clip, c] : [c, Q.clip];
+      if (same) { ctx.save(); const items = pair.map(clip => ({ clip, edit: undefined })); fill(items, items[i ? 0 : 1]); } else start(pair);
+      return true;
+    }
+    ctx.save();
+    const n = { clip: c, edit: undefined };
+    J.items.splice(i, 0, n);
+    changed();
+    tiles.scrollLeft = left;
+    const el = J.els[i];
+    if (el.offsetLeft + el.offsetWidth > tiles.scrollLeft + tiles.clientWidth) tiles.scrollLeft = el.offsetLeft + el.offsetWidth + 12 - tiles.clientWidth;
+    return true;
+  }
+  // the system's drag
+  main.addEventListener('dragover', e => {
+    if (!draggedClip()) return;
+    if (hover(e.clientX, e.clientY)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
+  });
+  main.addEventListener('dragleave', e => { if (!main.contains(e.relatedTarget)) unhover(); });
+  main.addEventListener('drop', e => { const c = draggedClip(); if (c) { e.preventDefault(); dropIn(c, e.clientX, e.clientY); } });
+
   let shownFor = null;
   function showOpen(scroll) {
     const now = !Q.clip ? null : cur() || (J.next && samePathR(J.next.clip.path, Q.clip.path) ? J.next : J.items[at(Q.clip.path)]);
@@ -337,7 +412,7 @@ export function createJoin(ctx) {
   }
 
   return {
-    start, end, has, on, cur, keepEdit, frame, render, tick, taken, put,
+    start, end, has, on, cur, hover, unhover, dropIn, keepEdit, frame, render, tick, taken, put,
     take: c => take(cur() && samePathR(Q.clip.path, c.path) ? cur() : J.items[at(c.path)]),
     count: () => J.items.length, items: () => J.items.map(x => x.clip.path), adding: () => J.adding, shown,
     // for main's qt-join: undefined is the clip as it's saved

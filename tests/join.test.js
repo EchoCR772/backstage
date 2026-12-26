@@ -319,6 +319,92 @@ async function own(w, ex, ud) {
   await reload();
 }
 
+// clips dragged in from the list beside the editor
+async function dragIn(app, w) {
+  w.setDefaultTimeout(6000);
+  const trims = async t => { for (const k of ['red', 'green']) await w.evaluate(([p, e]) => T.qtEdit(p, e), [file[k], t && { in: 1, out: 4, dur: CLIPS[k].d, audio: {} }]); await w.evaluate(async () => { L.dirty = true; await loadLibrary(); }); await w.waitForTimeout(400); await name(w); };
+  await trims(true); // (a trimmed clip's file has to be made before the system can drag it; gold goes as it is)
+  await app.evaluate(({ BrowserWindow, ipcMain }) => {
+    global.__drags = []; global.__gate = null;
+    BrowserWindow.getAllWindows()[0].webContents.startDrag = o => global.__drags.push(o.file);
+    const real = ipcMain._invokeHandlers.get('drag-prepare');
+    ipcMain.removeHandler('drag-prepare');
+    ipcMain.handle('drag-prepare', async (...a) => { if (global.__gate) await global.__gate; return real(...a); });
+  });
+  const drags = () => app.evaluate(() => global.__drags.length);
+  const at = async (sel, fx = 0.5, fy = 0.5) => { const b = await (await w.$(sel)).boundingBox(); return [b.x + b.width * fx, b.y + b.height * fy]; };
+  const look = () => w.evaluate(() => { const b = document.getElementById('qtjoin'); return { strip: !b.hidden, peek: b.classList.contains('peek'), gap: [...document.querySelectorAll('.qj-tiles > *')].findIndex(e => e.className === 'qj-slot'), ghost: !!document.querySelector('.dragghost') }; });
+  const pic = () => w.$eval('#qtstage', e => e.getBoundingClientRect().height);
+  // the system's drag, as the page sees it (startDrag is caught above)
+  const sys = (type, [x, y]) => w.evaluate(([type, x, y]) => {
+    const dt = new DataTransfer(); dt.items.add(new File(['x'], 'x.mp4'));
+    const e = new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt });
+    document.elementFromPoint(x, y).dispatchEvent(e);
+    return e.defaultPrevented;
+  }, [type, x, y]);
+  const lift = async k => { await w.evaluate(p => [...document.querySelectorAll('#qtcliplist .clip')].find(e => e._clip.path === p).scrollIntoView({ block: 'nearest' }), file[k]); await w.waitForTimeout(150); const p = await w.evaluate(p => { const r = [...document.querySelectorAll('#qtcliplist .clip')].find(e => e._clip.path === p).getBoundingClientRect(); return [r.x + 40, r.y + 40]; }, file[k]); await w.mouse.move(...p); await w.mouse.down(); await w.mouse.move(p[0] + 12, p[1] + 5, { steps: 3 }); await w.waitForTimeout(200); };
+  const drop = async () => { await w.mouse.up(); await w.waitForTimeout(400); };
+  await w.click('.clip[data-k="red"]'); await ready(w, 'red');
+
+  // before its file is made
+  const h0 = await pic(), stage = await at('#qtstage'), list = await at('#qtcliplist');
+  await app.evaluate(() => { global.__gate = new Promise(r => { global.__open = r; }); });
+  await lift('green');
+  let l = await look();
+  check(l.ghost && !l.strip, 'a clip lifted from the list: nothing changes in the editor yet', l);
+  await w.mouse.move(...stage, { steps: 4 }); l = await look();
+  const lies = await w.evaluate(() => { const a = document.getElementById('qtjoin').getBoundingClientRect(), b = document.getElementById('qttl').getBoundingClientRect(); return Math.abs(a.y - b.y) < 2 && Math.abs(a.width - b.width) < 3; });
+  check(l.strip && l.peek && l.gap === 1 && lies && await pic() === h0, 'over the editor the strip comes up with a gap in it, and nothing moves', l);
+  await w.mouse.move(...list, { steps: 4 }); l = await look();
+  check(!l.strip && l.ghost, 'off it again: the strip goes', l);
+  await w.mouse.move(...stage, { steps: 4 }); await w.keyboard.press('Escape'); await w.waitForTimeout(100); l = await look(); await drop();
+  check(!l.strip && !l.ghost && !(await shown(w, '#qtjoin')) && await open(w) === file.red, 'Escape: nothing is joined', l);
+  await lift('green'); await w.mouse.move(...stage, { steps: 4 }); await drop();
+  check(String(await items(w)) === 'red,green' && await shown(w, '#qtjoin') && /2 clips joined/.test(await foot(w)) && await open(w) === file.red && !(await look()).ghost, 'dropped before its file is made: joined to the open clip, which stays open', [await items(w), await foot(w)]);
+  await app.evaluate(() => { global.__open(); global.__gate = null; }); await w.waitForTimeout(1500);
+  check(await drags() === 0 && !/Let go|Ready/.test(await w.$eval('#libtoast', e => (e.classList.contains('on') || e.classList.contains('show') ? e.textContent : ''))), 'and no drag or message comes after');
+
+  // the system's drag: into the middle, the front and the end
+  await lift('gold');
+  for (let i = 0; i < 80 && !(await drags()); i++) await w.waitForTimeout(100);
+  check(await drags() === 1, 'one that is ready is dragged by the system, as before');
+  let p = await at('.qj-tile >> nth=1', 0.3);
+  check(await sys('dragover', p) && (await look()).gap === 1 && !(await look()).peek, 'between two clips: the gap opens there', await look());
+  await sys('dragover', p); await sys('dragover', p);
+  check((await look()).gap === 1, 'and stays put');
+  await w.evaluate(() => window.qtJoin.render());
+  check((await look()).gap === 1, 'also when the strip is drawn again meanwhile');
+  p = await at('.qj-tile >> nth=0', 0.2); await sys('dragover', p);
+  check((await look()).gap === 0, 'before the first one', await look());
+  p = await at('#qttl', 0.5, 0.9); await sys('dragover', p);
+  check((await look()).gap === 2, 'anywhere else over the editor: at the end', await look());
+  check(!(await sys('dragover', list)), 'the list does not take it');
+  p = [(await at('.qj-tile >> nth=1', 0.3))[0], (await at('.qj-tile >> nth=1'))[1]];
+  await sys('dragover', p); await sys('drop', p); await w.waitForTimeout(300);
+  check(String(await items(w)) === 'red,gold,green' && (await look()).gap < 0 && await open(w) === file.red, 'dropped: it goes in where the gap was', await items(w));
+  await drop();
+  await w.mouse.move(...stage); await w.waitForTimeout(400); await w.mouse.move(stage[0] + 9, stage[1]); await w.waitForTimeout(100);
+  await sys('dragover', stage);
+  check((await look()).gap < 0, 'after the drag nothing is left to drop');
+
+  // the same clip once more, and in Edit
+  await lift('red');
+  for (let i = 0; i < 80 && await drags() < 2; i++) await w.waitForTimeout(100);
+  p = await at('.qj-tile >> nth=2', 0.9); await sys('dragover', p); await sys('drop', p); await w.waitForTimeout(300); await drop();
+  check(String(await items(w)) === 'red,gold,green,red', 'the same clip can go in once more', await items(w));
+  await w.mouse.move(...stage); await w.waitForTimeout(400); await w.mouse.move(stage[0] + 9, stage[1]);
+  await w.click('.qj-link:has-text("Clear")'); await w.waitForTimeout(300);
+  await w.keyboard.press('e'); await w.waitForTimeout(500); await w.evaluate(() => { if (window.qtFx.tab() !== 'clips') window.qtFx.pickTab('clips'); }); await w.waitForTimeout(400);
+  await lift('gold');
+  for (let i = 0; i < 80 && await drags() < 3; i++) await w.waitForTimeout(100);
+  check(await drags() === 3 && !(await sys('dragover', stage)) && !(await shown(w, '#qtjoin')), 'in Edit a clip is dragged out as before, and the editor does not take it', await drags());
+  await drop();
+  await w.mouse.move(...stage); await w.waitForTimeout(400); await w.mouse.move(stage[0] + 9, stage[1]);
+  await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500);
+  check(!(await w.$$('.dragghost, .clip.lifted')).length, 'nothing is left over');
+  await trims(false);
+}
+
 // playing on through the clips
 async function through(w) {
   for (const k of ['red', 'green', 'gold']) await w.evaluate(async ([p, d]) => T.qtEdit(p, { in: 1, out: 2.5, dur: d, audio: {} }), [file[k], CLIPS[k].d]);
@@ -354,10 +440,11 @@ async function through(w) {
   makeClips();
   const { app, w, errs, ex, ud } = await launch({ name: 'join', library: [LIB] });
   try {
-    const only = process.env.ONLY; // files, strip, own or through: one part of it
+    const only = process.env.ONLY; // files, strip, own, drag or through: one part of it
     if (!only || only === 'files') await files(w, ex);
     if (!only || only === 'strip') await strip(w, ex);
     if (!only || only === 'own') await own(w, ex, ud);
+    if (!only || only === 'drag') await dragIn(app, w);
     if (!only || only === 'through') await through(w);
     check(!errs.length, 'no page errors', errs);
   } finally { await app.close(); }

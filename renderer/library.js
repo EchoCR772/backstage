@@ -1672,14 +1672,16 @@ function readyDrag(c, ms) {
 // sooner and nothing is dropped. The file has to be whole first: handing over the path of one that's still
 // being made gives the other program an empty file, and while Electron's startDrag runs the main process
 // can't finish making it (its promises wait for the drag to end).
-let earlyDrag = null;
+// Over the editor's Trim page a clip can also be dropped to join it to the open one (join.mjs), ready or not.
+let earlyDrag = null, outClip = null;
+const draggedClip = () => outClip; // the clip in the system's drag
 function dragEarly(e, c, card) {
   const src = dragPicture(c, card), ghost = h('div', 'dragghost'), d = { on: true, dropped: false };
   if (src) { const pic = new Image(); pic.src = src; ghost.append(pic); }
   ghost.append(h('span', 'spin'));
   const follow = m => { ghost.style.transform = `translate(${m.clientX + 10}px, ${m.clientY + 10}px)`; };
-  const hide = () => { d.on = false; ghost.remove(); if (card) card.classList.remove('lifted'); };
-  const move = m => { if (!(m.buttons & 1)) up(); else follow(m); };
+  const hide = () => { d.on = false; ghost.remove(); window.qtJoin.unhover(); if (card) card.classList.remove('lifted'); };
+  const move = m => { if (!(m.buttons & 1)) up(m); else { follow(m); if (d.on) ghost.classList.toggle('in', window.qtJoin.hover(m.clientX, m.clientY)); } };
   const swallow = k => { k.stopPropagation(); k.preventDefault(); };
   const end = () => {
     if (d.on) hide();
@@ -1692,7 +1694,11 @@ function dragEarly(e, c, card) {
     window.addEventListener('click', swallow, true);
     setTimeout(() => { window.removeEventListener('click', swallow, true); document.body.classList.remove('dragearly'); }, 0);
   };
-  const up = () => { if (d.on) { d.dropped = true; libToast('Let go too soon. Getting it ready...'); } end(); };
+  const up = m => {
+    if (d.on && m.type === 'pointerup' && window.qtJoin.dropIn(c, m.clientX, m.clientY)) hide();
+    else if (d.on) { d.dropped = true; libToast('Let go too soon. Getting it ready...'); }
+    end();
+  };
   const key = k => { if (k.key === 'Escape') { swallow(k); hide(); } }; // (the button is still down: up() ends it)
   earlyDrag = d;
   window.addEventListener('pointermove', move, true);
@@ -1723,7 +1729,8 @@ function startOut(c, file, card) {
   // our own window shouldn't offer "Drop to edit" for it; the card lifts away while it's dragged
   document.body.classList.add('dragout');
   if (card) card.classList.add('lifted');
-  const done = () => { document.body.classList.remove('dragout'); if (card) card.classList.remove('lifted'); window.removeEventListener('pointermove', done); };
+  outClip = c;
+  const done = () => { outClip = null; window.qtJoin.unhover(); document.body.classList.remove('dragout'); if (card) card.classList.remove('lifted'); window.removeEventListener('pointermove', done); };
   setTimeout(() => window.addEventListener('pointermove', done), 300);
   T.dragStart(c.path, file, dragPicture(c, card));
 }

@@ -1257,7 +1257,7 @@ body.qtfull .qt-stage.fsidle .qt-fsbar{opacity:0;pointer-events:none}
 
 /* ---------- small windows (125% and 150% scaling too) ---------- */
 /* Trim's play bar: the buttons go under the time when they don't fit beside it (with a long clip's times too) */
-.qt-tl{container-type:inline-size}
+.qt-tl{container-type:inline-size;position:relative}
 @container (max-width:800px){.qt-bar{grid-template-columns:auto 1fr auto;column-gap:10px}.qt-transport{justify-self:center}}
 @container (max-width:670px){
   .qt-bar{grid-template-columns:1fr auto;row-gap:2px}
@@ -1348,6 +1348,12 @@ button.sp-row:hover{background:var(--panel2)}
 .qj-x .ico{width:11px;height:11px}
 .qj-tile:hover .qj-x,.qj-x:focus-visible{opacity:1}
 .qj.sorting .qj-x{opacity:0}
+/* a clip dragged in from the list: the gap it goes into, and the strip that comes up for it when there's none yet */
+.qj-slot{flex:0 0 clamp(84px,calc((100% - 7px*(var(--n) - 1))/var(--n)),108px);height:60px;box-sizing:border-box;border:1.5px dashed #7b7a82;border-radius:7px;background:var(--on);color:#fff;font-size:12px;display:grid;place-items:center;text-align:center;animation:qjin .12s ease}
+.qj.peek{position:absolute;left:0;right:0;top:0;z-index:6;box-shadow:0 8px 24px rgba(0,0,0,.6);animation:qjin .12s ease}
+.qj.peek .qj-add,.qj.peek .qj-sum{display:none}
+@keyframes qjin{from{opacity:0}}
+.dragghost.in .spin{display:none}
 .qj-add{flex:none;min-width:60px;height:60px;padding:0 9px;border-radius:7px;border:1px dashed #3a393e;background:none;color:var(--mute);font:inherit;font-size:12px;display:flex;align-items:center;justify-content:center;gap:5px;cursor:pointer}
 .qj-add .ico{width:13px;height:13px}
 .qj-add:hover:not(:disabled){color:#fff;border-color:#56555c}
