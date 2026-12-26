@@ -31,6 +31,7 @@ async function plan(file, info, start, end) {
     const input = new mb.Input({ source, formats: mb.ALL_FORMATS });
     const v = await input.getPrimaryVideoTrack();
     if (!v || v.codec !== 'avc') return null;
+    if (await input.getFirstTimestamp() > 0.1) return null; // starts later than 0 (a .ts): its times aren't ffmpeg's
     const sink = new mb.EncodedPacketSink(v);
     const meta = { metadataOnly: true };
     // copied from the first keyframe at or after the start...

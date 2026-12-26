@@ -945,7 +945,17 @@ async function markFor(src, what) {
   } catch (err) { args.push('-metadata', `backstage=${what}`); }
   return args;
 }
-async function makeFile({ src, info, start, length, audioOnly, list, out, progress, job, keepTracks, fx, target, mark, speed = 1 }) {
+// ffmpeg can't find an exact moment in a .ts (it has no index, and a trim could start a second late): it's put in
+// an .mkv first, as it is, and the work is done from that
+async function makeFile(o) {
+  if (!/\.ts$/i.test(o.src)) return makeFrom(o);
+  const dir = tempDir('ts'), src = path.join(dir, 'clip.mkv');
+  try {
+    const r = await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', o.src, '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', src], 0, null, o.job);
+    return r.ok ? await makeFrom({ ...o, src }) : r;
+  } finally { fs.rm(dir, { recursive: true, force: true }, () => {}); }
+}
+async function makeFrom({ src, info, start, length, audioOnly, list, out, progress, job, keepTracks, fx, target, mark, speed = 1 }) {
   mark = audioOnly ? [] : mark || ['-movflags', '+faststart'];
   if (!keepTracks && (fx || target || speed !== 1)) return fxMake({ src, info, start, length, list, fx, target, out, progress, job, audioOnly, mark, speed });
   if (audioOnly) return runFfmpeg(audioArgs({ src, info, start, length, list, audioOnly, out }), length, progress, job);

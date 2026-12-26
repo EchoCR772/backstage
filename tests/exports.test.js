@@ -165,6 +165,28 @@ const lineOf = f => (String(spawnSync(FF, ['-hide_banner', '-i', f]).stderr).mat
     check(y[150] > 25 && y[150] < 60 && y[179] < 22, 'a 2 s fade out of a 3 s trim is still showing at 2.5 s', [y[150], y[179]]);
     check(s[25] > s[5] * 0.12 && s[29] < s[5] * 0.1, 'and its sound too', [s[5], s[25], s[29]]);
 
+    // a .ts starts its clock at 1.4 s and has no index: the trim is what the editor shows
+    const ts = path.join(LIB, 'stream.ts');
+    ff(['-i', clip('even'), '-map', '0', '-c', 'copy', ts]);
+    const { clip: tsClip } = await w.evaluate(p => T.openPath(p), ts);
+    for (const [n, o] of [['copy', {}], ['export with effects', { fx: fx({ fades: { ain: 0.1 } }) }]]) {
+      r = await w.evaluate(o => T.qtExport({ as: 'video', dest: 'temp', audio: {}, start: 2.2, end: 6.2, ...o }), { path: ts, ...o });
+      f = r.ok ? frames(r.out) : [[0, 0]];
+      check(r.ok && near(f[0][1], 131, 2) && near(f.length, 240, 2), `a .ts trim (${n}) has the right frames`, r.ok ? [f[0], f.length] : err(r));
+    }
+    await w.evaluate(c => window.openQuickTrim(c), tsClip);
+    await w.waitForFunction(p => window.qtActivePath() === p && document.getElementById('qtstage').dataset.renderer, ts); await w.waitForTimeout(800);
+    await w.evaluate(() => window.qtApi.seekTo(3)); await w.waitForTimeout(700);
+    const seen = await w.evaluate(() => {
+      const c = [...document.querySelectorAll('#qtstage canvas')].find(e => e.offsetWidth > 100), k = document.createElement('canvas'), g = k.getContext('2d');
+      k.width = 640; k.height = 360; g.drawImage(c, 0, 0, 640, 360);
+      let n = 0;
+      for (let b = 0; b < 10; b++) if (g.getImageData(b * 64 + 32, 40, 1, 1).data[0] > 128) n |= 1 << b;
+      return n;
+    });
+    check(near(seen, 179, 2), 'and the editor shows the same moments', seen);
+    await w.evaluate(() => window.qtHide());
+
     // a size that takes more than one try
     r = await exp('heavy', { start: 0, end: 1.5, target: 1.2e6 });
     check(r.ok && r.size <= 1.2e6, 'a noisy clip fits the size asked for', r.ok ? r.size : err(r));

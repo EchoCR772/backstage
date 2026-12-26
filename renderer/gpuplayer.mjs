@@ -5,6 +5,7 @@
 // Without WebGPU the same frames are drawn with a 2D canvas; if WebCodecs can't decode the file
 // at all, open() throws and the caller falls back to a plain <video>.
 import { Input, ALL_FORMATS, CustomSource, VideoSampleSink } from './vendor/mediabunny.min.mjs';
+import { fileStart } from './engine.mjs';
 
 const T = window.trimmer;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -326,7 +327,8 @@ export class GpuPlayer {
       canvas.height = p.height;
       p.painter = await Painter.for(canvas);
       p.painter.onBack = () => p.again();
-      p.seekSink = new VideoSampleSink(track);
+      p.zero = await fileStart(input);
+      p.seekSink = p.frames();
       p.gen = 0;
       p.queue = [];
       p.want = null;
@@ -345,7 +347,7 @@ export class GpuPlayer {
   // the graphics process restarted, and the video decoders with it: the same moment again with new ones
   again() {
     if (this.closed) return;
-    this.seekSink = new VideoSampleSink(this.track);
+    this.seekSink = this.frames();
     this.seeking = false;
     if (this.playing) this.play(this.clock, this.clock());
     else this.show(this.at || 0);
@@ -372,6 +374,18 @@ export class GpuPlayer {
     } catch (e) { /* a frame that fails to decode just isn't shown */ } finally { if (sink === this.seekSink) this.seeking = false; }
   }
 
+  // a source of decoded frames, with times counted from the file's start (fileStart)
+  frames() {
+    const sink = new VideoSampleSink(this.track), z = this.zero;
+    if (!z) return sink;
+    const back = s => { if (s) s.setTimestamp(s.timestamp - z); return s; };
+    return {
+      getSample: async t => back(await sink.getSample(t + z)),
+      async *samples(from) { for await (const s of sink.samples(from + z)) yield back(s); },
+      async *samplesAtTimestamps(times) { for await (const s of sink.samplesAtTimestamps(times.map(t => t + z))) yield back(s); },
+    };
+  }
+
   // play from `from`, showing whichever frame is due according to clock()
   play(clock, from) {
     this.stop();
@@ -380,7 +394,7 @@ export class GpuPlayer {
     this.clock = clock;
     this.painter.live = true;
     this.want = null;
-    const sink = new VideoSampleSink(this.track);
+    const sink = this.frames();
     const queue = this.queue = [];
     let ended = false;
     (async () => {
@@ -424,7 +438,7 @@ export class GpuPlayer {
 
   // small pictures across the clip for the timeline; calls draw(i, sample) as each is decoded
   async thumbnails(times, draw) {
-    const sink = new VideoSampleSink(this.track);
+    const sink = this.frames();
     const gen = this.gen;
     let i = 0;
     try {

@@ -33,6 +33,12 @@ function setListen(v) {
 // a map that leaves time alone (no speed anywhere)
 const SAME = { identity: true, toOut: t => t, toClip: t => t, between: (a, b) => [{ c0: a, c1: b, o0: a, rate: 1, mute: false }] };
 
+// Most files start at 0. A .ts (or one cut from a stream) can start at 1.4 s or hours in; ffmpeg counts from
+// there, so times are given from there here too, or a trim would cut somewhere else than shown.
+export async function fileStart(input) {
+  try { const z = await input.getFirstTimestamp(); return z > 0.1 ? z : 0; } catch (e) { return 0; }
+}
+
 class Session {
   constructor() {
     this.ctx = getCtx();
@@ -78,7 +84,7 @@ class Session {
         }),
       });
       this.inputs.push(input);
-      try { entry = { tracks: await input.getAudioTracks() }; } catch (e) { if (!this.closed) this.bad.add(sp.path); throw e; }
+      try { entry = { tracks: await input.getAudioTracks(), zero: await fileStart(input) }; } catch (e) { if (!this.closed) this.bad.add(sp.path); throw e; }
       this.byPath.set(sp.path, entry);
     }
     const tr = entry.tracks[sp.index || 0];
@@ -86,7 +92,7 @@ class Session {
     const gain = this.ctx.createGain();
     gain.gain.value = 0;
     gain.connect(this.master);
-    const t = { sink: new AudioBufferSink(tr), gain, offset: sp.offset || 0, from: sp.from ?? null, to: sp.to ?? null, out: !!sp.out };
+    const t = { sink: new AudioBufferSink(tr), zero: entry.zero, gain, offset: sp.offset || 0, from: sp.from ?? null, to: sp.to ?? null, out: !!sp.out };
     this.tracks.set(sp.key, t);
     if (this.playing) this.pump(t, this.gen);
     return true;
@@ -191,7 +197,8 @@ class Session {
     const plain = t.out || map.identity;
     let st = null, outAt = 0;
     try {
-      for await (const { buffer, timestamp } of t.sink.buffers(fpos)) {
+      for await (const { buffer, timestamp: ts } of t.sink.buffers(fpos + t.zero)) {
+        const timestamp = ts - t.zero;
         if (gen !== this.gen || t.dead) return;
         if (to != null && timestamp >= to) return;
         // only the part of the buffer inside the sound's window
