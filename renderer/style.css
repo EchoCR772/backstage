@@ -1,7 +1,7 @@
 :root{
   /* Discord's dark (Midnight) colors */
   --bg:#0a090c; --side:#000000; --panel:#1a191c; --panel2:#242327; --line:#1f1e22; --line2:#2e2d31;
-  --text:#e2e1e4; --mute:#949398; --dim:#6b6a6f; --acc:#5865f2; --acc2:#4752c4; --red:#f23f43; --ok:#23a55a; --err:#f23f43;
+  --text:#e2e1e4; --mute:#949398; --dim:#8b8a90; --acc:#5865f2; --acc2:#4752c4; --red:#f23f43; --ok:#23a55a; --err:#f23f43;
 }
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
@@ -880,7 +880,7 @@ button:focus-visible,.clip:focus-visible{outline:2px solid var(--acc);outline-of
 .ta-caption .as-sample{font-weight:500;font-size:13px;text-shadow:0 2px 4px #000}
 .ta-callout .as-sample{font-weight:800;font-size:16px;color:#f0b232;-webkit-text-stroke:3px #000;paint-order:stroke fill}
 .ta-plain .as-sample{font-size:12.5px;color:#e2e1e4}
-.as-hint{margin-top:12px;font-size:12px;line-height:1.45;color:#6b6a6f}
+.as-hint{margin-top:12px;font-size:12px;line-height:1.45;color:var(--dim)}
 /* the picture: a frame the crop's shape, the video moving inside it */
 .qt-stage{cursor:default}
 .qt-view{position:relative;flex:none;overflow:hidden;outline:1px solid #2a2a30;border-radius:6px;background:#000}
