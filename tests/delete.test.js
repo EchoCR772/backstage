@@ -33,7 +33,7 @@ const { launch, checker, OUT, FIX } = require('./helpers');
     const t1 = await w.$eval('.modal-ov.on .modal', e => e.textContent);
     check(/Recycle Bin/.test(t1) && !/Shift/.test(t1), 'default asks to move to the Recycle Bin, no Shift hint', t1);
     const named = () => w.$$eval('.modal-ov.on .modal-name', e => e.map(x => x.textContent));
-    check((await named()).join() === await w.$eval('.clip >> nth=0', e => clipTitle(e._clip)), 'it names the clip', await named());
+    check((await named()).join() === await w.evaluate(() => L.data.clips.slice(0, 2).map(clipTitle).join()), 'it names the clips', await named());
     await w.click('.modal-ov.on .mbtn:not(.danger)'); await w.waitForTimeout(300);
 
     // several: the first few names, then how many more; a very long name stays inside the box

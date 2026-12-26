@@ -157,7 +157,7 @@ async function strip(w, ex) {
   await w.click('.clip[data-k="green"]', { position: { x: 120, y: 90 } }); await ready(w, 'green');
   check(!(await shown(w, '#qtjoin')) && !(await foot(w)), 'one clip opens as always, with no strip');
   await w.click('#qtsavemenu'); await w.waitForTimeout(250);
-  check((await w.$eval('#ctxmenu', e => e.textContent)).includes('Replace original'), 'and its menu has Replace original');
+  check(/replace original/i.test(await w.$eval('#ctxmenu', e => e.textContent)), 'and its menu has Replace original');
   await w.keyboard.press('Escape');
   await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500);
   check(!(await w.$$('#libgrid .clip.sel')).length, 'closing it ticks nothing');
@@ -205,7 +205,7 @@ async function strip(w, ex) {
 
   // Copy and Export make the joined file
   await w.click('#qtsavemenu'); await w.waitForTimeout(250);
-  check(!(await w.$eval('#ctxmenu', e => e.textContent)).includes('Replace original'), 'no Replace original for a join');
+  check(!/replace original/i.test(await w.$eval('#ctxmenu', e => e.textContent)), 'no Replace original for a join');
   await w.keyboard.press('Escape'); await w.waitForTimeout(150);
   const was = new Set(fs.readdirSync(ex));
   await w.click('#qtsave');

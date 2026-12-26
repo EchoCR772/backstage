@@ -197,10 +197,12 @@ const lineOf = f => (String(spawnSync(FF, ['-hide_banner', '-i', f]).stderr).mat
     check(r.ok && path.basename(r.out) === 'clip v1.5.mp4', 'Export as "clip v1.5" makes clip v1.5.mp4', r.ok ? r.out : err(r));
 
     // Replace original keeps the original quality even over the Discord limit; copies don't change
-    fs.copyFileSync(clip('heavy'), clip('heavy2'));
+    fs.copyFileSync(clip('heavy'), clip('heavy2')); fs.copyFileSync(clip('heavy'), clip('heavy3'));
     await w.evaluate(async () => { L.dirty = true; await loadLibrary(); });
     r = await w.evaluate(p => T.qtReplace({ path: p, start: 1.2, end: 7.4 }), clip('heavy2'));
     check(r.ok && r.smart && r.size > 20 * 1048576, 'replacing an uneven clip with a trim over the Discord limit keeps its quality', r.ok ? [r.smart, r.size] : err(r));
+    r = await w.evaluate(async p => { await T.qtEdit(p, { in: 1.2, out: 7.4, dur: 8, audio: {} }); return T.spaceKeep([p]); }, clip('heavy3'));
+    check(r.ok && r.done.length === 1 && r.done[0].newSize > 20 * 1048576, 'and so does keeping only its trimmed part (Free Up Space)', r);
     r = await exp('heavy', { start: 1.2, end: 7.4, dest: 'save' });
     check(r.ok && !r.smart, 'while a copy of the same trim is still encoded', r.ok ? [r.smart, r.size] : err(r));
 

@@ -406,7 +406,7 @@ async function step(d) { const c = neighbor(d); if (c) await goClip(c); }
 // the editor moves on to another clip (its edits are saved first)
 // false when it stays where it is. playing: joined clips playing one after another (no step for Back)
 async function goClip(c, playing) {
-  if (!c || !Q.tab) return false;
+  if (!c || !Q.tab || (Q.goal && Q.exporting)) return false; // (asking about the export already: one question at a time)
   if (!Q.goal && Q.clip && samePathR(c.path, Q.clip.path)) return;
   if (!playing) JN.solo();
   Q.goal = c; Q.next = [];
@@ -439,7 +439,7 @@ let deleting = false;
 async function deleteOpen() {
   if (deleting || !Q.clip) return;
   deleting = true;
-  const next = neighbor(1) || neighbor(-1);
+  const next = JN.beside() || neighbor(1) || neighbor(-1); // (joined clips: the next one in the strip)
   try { await trashClips([Q.clip], async () => { if (next) { await goClip(next); await Q.away; } }); } finally { deleting = false; }
 }
 
@@ -505,16 +505,19 @@ const EXPORT_STOPS = {
 const exportOver = async ms => { const t = Date.now(); while (Q.exporting && Date.now() - t < ms) await new Promise(r => setTimeout(r, 30)); return !Q.exporting; };
 async function stopExport() { T.cancel(); await exportOver(5000); }
 let asking = null; // one question at a time (Back pressed twice)
-async function mayStop() {
+async function mayStop(deleting) {
   if (await exportOver(400)) return true;
   if (asking) return false;
   const [title, body, keep] = EXPORT_STOPS[Q.exporting] || EXPORT_STOPS.export;
-  asking = choiceBox({ title, body, focus: 0, buttons: [{ text: keep, value: null }, { text: 'Stop and Leave', value: 'stop', cls: 'danger' }] });
+  asking = choiceBox({ title, body: deleting ? body.replace(/Leaving now.*/, 'Deleting it now stops that.') : body, focus: 0,
+    buttons: [{ text: keep, value: null }, { text: deleting ? 'Stop and Delete' : 'Stop and Leave', value: 'stop', cls: 'danger' }] });
   const v = await asking;
   asking = null;
   if (v && Q.exporting) await stopExport();
   return !!v;
 }
+// clips about to be deleted: asks when one of them is being exported or copied (the open clip, or one joined to it)
+window.qtMayDelete = async paths => !Q.exporting || !Q.clip || !paths.some(p => samePathR(p, Q.clip.path) || (JN.on() && JN.has(p))) || mayStop(true);
 // before switching clips or leaving the editor: true when it's fine to go
 async function canLeave() {
   if (Q.exporting && !(await mayStop())) return false;
@@ -1551,11 +1554,12 @@ function onKey(e) {
   if (ctrl && k === 'v') { pasteKey(); return; }
   if (ctrl && k === 'f') { e.preventDefault(); findClips(); return; }
   if (k === 'f2') { e.preventDefault(); editTitle(); return; }
-  if (ctrl || e.altKey || Q.exporting) return;
+  if (ctrl || e.altKey) return;
   // up and down: the next clip in the list; held down, one after another as fast as they open
   if (k === 'arrowdown' || k === 'arrowup') { e.preventDefault(); if (!(e.repeat && Q.goal)) step(k === 'arrowdown' ? 1 : -1); return; }
-  if (Q.level === 'trim' && /^[0-4]$/.test(k) && !e.shiftKey) { e.preventDefault(); if (e.repeat) return; soon(() => { if (Q.level === 'trim') keep(k); }); return; }
   if (Q.level === 'trim' && k === 'delete') { e.preventDefault(); if (!e.repeat && !Q.goal) deleteOpen(); return; }
+  if (Q.exporting) return; // (the two above ask about it first)
+  if (Q.level === 'trim' && /^[0-4]$/.test(k) && !e.shiftKey) { e.preventDefault(); if (e.repeat) return; soon(() => { if (Q.level === 'trim') keep(k); }); return; }
   if (!Q.dur || Q.goal) return;
   if (FX.onKey(e, k)) { e.preventDefault(); return; }
   if (k === 'e') { e.preventDefault(); if (Q.level === 'edit') backToTrim(); else setLevel('edit'); return; }

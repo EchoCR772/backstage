@@ -9,7 +9,7 @@ const AHEAD = 4; // seconds before a clip ends that the next one is made ready
 
 export function createJoin(ctx) {
   const { Q, goClip, play, pause } = ctx;
-  const J = { items: [], all: false, adding: false, made: false, pre: null, going: false, kept: new Map(), els: [], line: '' };
+  const J = { items: [], all: false, adding: false, made: false, pre: null, was: null, going: false, kept: new Map(), els: [], line: '' };
   const box = $('qtjoin');
   const tiles = h('div', 'qj-tiles'), sum = h('div', 'qj-sum'), add = h('button', 'qj-add'), playAll = h('button', 'qj-link');
   const total = h('b'), clear = h('button', 'qj-link', 'Clear'), playText = h('span', '', 'Play all');
@@ -41,13 +41,13 @@ export function createJoin(ctx) {
   // ---------- the strip ----------
   function start(clips) {
     drop();
-    J.items = clips.slice(); J.all = J.adding = J.made = false; J.kept.clear();
+    J.items = clips.slice(); J.was = null; J.all = J.adding = J.made = false; J.kept.clear();
     render();
   }
   function changed() { J.made = false; drop(); render(); }
   function end() {
     drop();
-    J.items = []; J.all = J.adding = false; J.kept.clear();
+    J.items = []; J.was = null; J.all = J.adding = false; J.kept.clear();
     render();
   }
   function put(c) {
@@ -288,6 +288,20 @@ export function createJoin(ctx) {
     // leaving the editor ends the join. Not copied or exported yet: the clips stay ticked on Home, in this order
     leave: () => { const back = J.items.length > 1 && !J.made ? J.items.map(c => c.path) : []; end(); return back; },
     moved: move => { for (const c of J.items) move(c); if (J.items.length) render(); },
-    gone: under => { const n = J.items.length; J.items = J.items.filter(c => !under(c.path)); if (J.items.length === n) return; if (J.items.length < 2) end(); else changed(); },
+    gone: under => {
+      const was = J.items;
+      J.items = was.filter(c => !under(c.path));
+      if (J.items.length === was.length) return;
+      if (J.items.length < 2) end(); else changed();
+      J.was = was;
+    },
+    // a deleted clip came back (Undo): in its old place, if the strip wasn't changed since
+    back: c => {
+      const was = J.was, i = was ? was.findIndex(x => samePathR(x.path, c.path)) : -1, rest = i < 0 ? [] : was.filter((_, n) => n !== i);
+      if (i < 0 || (rest.length > 1 ? rest.length !== J.items.length || rest.some((x, n) => x !== J.items[n]) : J.items.length)) return;
+      J.items = was.slice(); J.was = null;
+      changed();
+    },
+    beside: () => { const i = on() ? at(Q.clip.path) : -1; return i < 0 ? null : J.items[i + 1] || J.items[i - 1]; },
   };
 }

@@ -2549,10 +2549,13 @@ function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) 
   });
 }
 
+// false when the editor is still exporting one of them, and it should go on
+const mayDelete = async list => !window.qtMayDelete || window.qtMayDelete(list.map(c => c.path));
 // One clip for the Recycle Bin: no question, it goes from the library and the message offers Undo. The file
 // itself isn't touched until the message is gone; if Backstage closes before that, the clip stays.
 const goingAway = new Set();
 async function deleteLater(c, leave) {
+  if (!(await mayDelete([c]))) return;
   L.deleting = [c]; // (its new file name, when it was renamed in the editor)
   if (leave) await leave();
   if (window.qtCloseTabsFor) await window.qtCloseTabsFor([c.path], []);
@@ -2568,6 +2571,7 @@ async function deleteLater(c, leave) {
       goingAway.delete(path);
       if (!L.data.clips.some(x => x.path === path)) L.data.clips.splice(at < 0 ? 0 : at, 0, c);
       L.mine++; renderLibrary(true);
+      if (window.qtIsOpen && window.qtIsOpen()) window.qtJoin.back(c); // (it was in the strip of joined clips)
       if (leave && window.qtIsOpen()) openQuickTrim(c); // deleted in the editor: it opens again
     },
     gone: async () => {
@@ -2592,7 +2596,7 @@ async function trashClips(list, leave) {
     body: L.deleteMode === 'delete'
       ? (n === 1 ? `The clip (${size}) will be permanently deleted.` : `${n} clips (${size}) will be permanently deleted.`)
       : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`,
-  }))) return;
+  })) || !(await mayDelete(list))) return;
   L.deleting = list; // (a clip renamed in the editor gets its new file name as it closes)
   if (leave) await leave();
   if (window.qtCloseTabsFor) await window.qtCloseTabsFor(list.map(c => c.path), []);
