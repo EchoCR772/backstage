@@ -30,7 +30,7 @@ const FX = createFx({
   toggleRow: key => { const g = Q.groups.find(x => x.key === key); if (g) { g.mute = !g.mute; applyGains(); buildAudioRows(); FX.renderAll(); scheduleSave(); } },
   // a sound row's volume from Edit's Properties (the side panel's slider shows the same)
   rowVolume: (key, v) => { const g = Q.groups.find(x => x.key === key); if (g) { g.vol = v; if (v > 0) g.mute = false; applyGains(); buildAudioRows(); scheduleSave(); } },
-  title: () => (Q.clip ? clipTitle(Q.clip) : ''),
+  title: () => (Q.clip ? clipTitle(Q.clip) : ''), copyVideo: () => exportAs('video', 'clipboard'),
   // V1's edges move the trim: the picture follows the edge while it's dragged
   trimMove: t => { Q.t = t; if (Q.player) Q.player.show(t); },
   trimDone: which => { Q.t = which === 'in' ? Q.tin : Math.max(Q.tin, Q.tout - 1 / Q.fps); seekTo(Q.t); drawWave(); scheduleSave(); },
@@ -554,8 +554,8 @@ async function canLeave() {
 }
 window.qtCanLeave = canLeave;
 // closing the app also stops what the cards started, which leaving the editor doesn't
-window.qtCanClose = async () => await canLeave() && await mayStopMaking();
-window.qtDirty = () => dirty() || !!Q.exporting || !!making(); // something to ask about before closing
+window.qtCanClose = async () => { if (!(await canLeave()) || !(await mayStopMaking())) return false; await deleteNow(); return true; };
+window.qtDirty = () => dirty() || !!Q.exporting || !!making() || goingAway.size > 0; // something to ask about, or to finish, before closing
 // closing the window with unsaved changes asks too
 let closeOk = false;
 window.addEventListener('beforeunload', e => {
@@ -1110,8 +1110,8 @@ function showLast() {
     b.classList.toggle('on', !b.disabled && Q.tout > Q.dur - 0.01 && Math.abs(Q.dur - LAST[i] - Q.tin) < 0.01);
   });
 }
-// typing a start or end time
-for (const [id, fn, get] of [['qtin', setIn, () => Q.tin], ['qtout', setOut, () => Q.tout]]) {
+// typing a start or end time (past the other end, as with I and O: that one makes room)
+for (const [id, fn, get] of [['qtin', markIn, () => Q.tin], ['qtout', markOut, () => Q.tout]]) {
   const el = $(id);
   el.addEventListener('keydown', e => {
     if (e.key === 'Enter') el.blur();

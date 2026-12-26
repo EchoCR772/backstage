@@ -1269,25 +1269,25 @@ function stopJob(job) {
   for (const c of job.kids) { try { c.kill(); } catch (e) { /* ignore */ } }
 }
 
-async function qtExport(o) {
+async function qtExport(o, job = state) {
   const { path: src, as, dest } = o;
   if (!allowed(src) || !fs.existsSync(src)) throw new Error("That clip isn't there anymore.");
   const audioOnly = as === 'audio';
   const t0 = Date.now();
-  state.cancelled = false;
+  job.cancelled = false;
   // Copy Video: the ready-made (or instantly made) file
   const target = Number(o.target) > 0 ? Math.min(4e9, Number(o.target)) : 0;
   if (!audioOnly && !target && (dest === 'clipboard' || dest === 'temp')) {
-    const { out, cancelled } = await fileFor(src, { ...o, job: state });
+    const { out, cancelled } = await fileFor(src, { ...o, job });
     if (cancelled) return { cancelled: true };
     state.outputs.add(out);
     if (dest === 'clipboard') await copyFileToClipboard(out);
     return { out, size: fs.statSync(out).size, seconds: Math.round((Date.now() - t0) / 100) / 10 };
   }
-  const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
+  const progress = p => job === state && win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
   // Copy under the Discord limit
   if (!audioOnly && target && (dest === 'clipboard' || dest === 'temp')) {
-    const r = await fitFor(src, target, { o, job: state, progress });
+    const r = await fitFor(src, target, { o, job, progress });
     if (r.cancelled) return r;
     if (dest === 'clipboard') await copyFileToClipboard(r.out);
     return { ...r, seconds: Math.round((Date.now() - t0) / 100) / 10 };
@@ -1306,7 +1306,7 @@ async function qtExport(o) {
     if (usesSound(src, o.fx, out)) throw new Error('That file is a sound used in this clip. Pick another name.');
   } else out = freeName(exportFolder(src), outName(src, title), ext);
 
-  const r = await intoPlace(out, async making => makeFile({ src, info, start, length, audioOnly, list, out: making, progress, job: state, fx, speed, target, mark: await markFor(src, 'export') }));
+  const r = await intoPlace(out, async making => makeFile({ src, info, start, length, audioOnly, list, out: making, progress, job, fx, speed, target, mark: await markFor(src, 'export') }));
   if (r.cancelled) return { cancelled: true };
   return await exported({ out: r.out, dest, t0, smart: !!r.smart });
 }
@@ -1597,8 +1597,8 @@ async function notShortened(p) {
   if (!e || !(+e.out > +e.in)) return "it isn't trimmed";
   if (cleanFx(e.fx)) return 'it has effects, which only an export keeps';
   if (!/\.(mp4|m4v|mov)$/i.test(p)) return 'only MP4 clips can be shortened';
-  const info = await probeVideo(p);
-  if (info.codec !== 'h264') return "its video can't be cut without losing quality";
+  // (ffmpeg only when the file can't be read here: Free Up Space asks this of every trimmed clip each time it opens)
+  if (await smartcut.codec(p) !== 'avc' && (await probeVideo(p)).codec !== 'h264') return "its video can't be cut without losing quality";
   return null;
 }
 // ---------- the file takes the clip's name (Settings > File names, on by default) ----------
@@ -2978,12 +2978,16 @@ const whileBusy = async fn => {
       left = false;
       renamesLeft();
       const out = r && r.out && state.outputs.has(r.out) ? r.out : null;
-      leftDone = { ok: !!r, cancelled: !!(r && r.cancelled), out, copied: !!out && inside(copyDir(), out) };
+      leftDone = { ok: !!r, cancelled: !!(r && r.cancelled), out, copied: !!out && inside(copyDir(), out), shortened: r && r.done ? r.done.length : undefined };
       if (pageReady && win && !win.isDestroyed()) { win.webContents.send('left-done', leftDone); leftDone = null; }
     }
   }
 };
 ipcMain.handle('qt-export', wrap((_e, o) => whileBusy(() => qtExport(o || {}))));
+// Copy Audio on a card. It's its own job: an export in the editor can be running, and neither may stop the other
+let audioJob = null;
+ipcMain.handle('copy-audio', wrap((_e, p) => whileBusy(() => qtExport({ path: p, as: 'audio', dest: 'clipboard' }, audioJob = { child: null, kids: new Set(), cancelled: false }))));
+ipcMain.handle('audio-cancel', wrap(async () => { if (audioJob) stopJob(audioJob); return {}; }));
 ipcMain.handle('qt-join', wrap((_e, o) => whileBusy(() => qtJoin(o || {}))));
 ipcMain.handle('qt-replace', wrap((_e, o) => whileBusy(() => qtReplace(o || {}))));
 // ---------- Free Up Space (see setAside) ----------

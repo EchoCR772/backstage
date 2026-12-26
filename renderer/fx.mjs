@@ -827,7 +827,14 @@ export function createFx(ctx) {
     x.start = s; x.end = s + len;
     for (const st of x.steps || []) st.t += d; // a zoom's steps go with it
   }
-  function copyBlock(id) { const x = find(id); if (x && isPiece(x)) { ctx.status("A piece of the clip's own sound can't be copied. Add the sound as its own audio to copy it.", null, 4000); return; } if (x) { F.clipboard = copy(x); ctx.status(`${NAMES[isSound(x) ? 'sound' : x.type]} copied. Ctrl+V pastes it at the playhead.`, null, 3000); } }
+  function copyBlock(id) { const x = find(id); if (x && isPiece(x)) { ctx.status("A piece of the clip's own sound can't be copied. Add the sound as its own audio to copy it.", null, 4000); return; } if (x) { F.clipboard = copy(x); blockCopied(NAMES[isSound(x) ? 'sound' : x.type]); } }
+  // what was just added is selected, so Ctrl+C copies that and not the video: the video is one click away
+  function blockCopied(name) {
+    const m = h('span', 'qt-working'), b = h('button', 'btn sm', 'Copy Video');
+    b.onclick = () => { ctx.status(''); ctx.copyVideo(); };
+    m.append(h('span', '', `${name} copied. Ctrl+V pastes it at the playhead.`), b);
+    ctx.status([m], null, 6000);
+  }
   function paste() {
     if (!F.clipboard) return false;
     const b = copy(F.clipboard); b.id = uid(); delete b.png; delete b.sig;

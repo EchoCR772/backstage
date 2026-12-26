@@ -11,6 +11,26 @@ const { pathToFileURL } = require('url');
 let mbLoading = null;
 const mediabunny = () => mbLoading || (mbLoading = import(pathToFileURL(path.join(__dirname, 'renderer', 'vendor', 'mediabunny.min.mjs')).href));
 
+// the clip as Mediabunny reads it, from an open file
+function inputOf(mb, fd) {
+  const size = fs.fstatSync(fd).size;
+  const source = new mb.StreamSource({
+    getSize: () => size,
+    read: (a, b) => { const buf = Buffer.alloc(b - a); const n = fs.readSync(fd, buf, 0, b - a, a); return new Uint8Array(buf.buffer, buf.byteOffset, n); },
+  });
+  return new mb.Input({ source, formats: mb.ALL_FORMATS });
+}
+// the video's codec as Mediabunny names it ('avc', 'hevc'...), null when it can't tell. Much quicker than starting ffmpeg
+async function codec(file) {
+  let fd;
+  try {
+    const mb = await mediabunny();
+    fd = fs.openSync(file, 'r');
+    const v = await inputOf(mb, fd).getPrimaryVideoTrack();
+    return v ? v.codec : null;
+  } catch (e) { return null; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) { /* ignore */ } } }
+}
+
 // Plan how to cut [start, end): which whole GOPs can be copied (from the first keyframe at or after
 // the start to the last keyframe before the end) and how much has to be encoded on either side.
 // Times are on the same timeline ffmpeg uses. Returns null when a smart cut isn't possible or
@@ -23,12 +43,7 @@ async function plan(file, info, start, end) {
   try {
     mb = await mediabunny();
     fd = fs.openSync(file, 'r');
-    const size = fs.fstatSync(fd).size;
-    const source = new mb.StreamSource({
-      getSize: () => size,
-      read: (a, b) => { const buf = Buffer.alloc(b - a); const n = fs.readSync(fd, buf, 0, b - a, a); return new Uint8Array(buf.buffer, buf.byteOffset, n); },
-    });
-    const input = new mb.Input({ source, formats: mb.ALL_FORMATS });
+    const input = inputOf(mb, fd);
     const v = await input.getPrimaryVideoTrack();
     if (!v || v.codec !== 'avc') return null;
     if (await input.getFirstTimestamp() > 0.1) return null; // starts later than 0 (a .ts): its times aren't ffmpeg's
@@ -99,4 +114,4 @@ async function cut({ src, info, start, end, p, out, work, run, headArgs, audio, 
     '-map', '0:v:0', ...audio.maps, '-c:v', 'copy', ...audio.args, ...(extra.includes('-movflags') ? extra : [...extra, '-movflags', '+faststart']), out], length);
 }
 
-module.exports = { plan, cut };
+module.exports = { plan, cut, codec };

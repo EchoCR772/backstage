@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('trimmer', {
   copyClips: list => ipcRenderer.invoke('copy-clips', list),
   fitClips: (list, target) => ipcRenderer.invoke('fit-clips', list, target),
   fitCancel: () => ipcRenderer.invoke('fit-cancel'),
+  copyAudio: p => ipcRenderer.invoke('copy-audio', p),
+  audioCancel: () => ipcRenderer.invoke('audio-cancel'),
   onFitProgress: cb => ipcRenderer.on('fit-progress', (_e, p) => cb(p)),
   copyMade: list => ipcRenderer.invoke('copy-made', list),
   renameClip: (p, title) => ipcRenderer.invoke('clip-rename', p, title),

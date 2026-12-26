@@ -76,6 +76,7 @@ const DAY = 864e5;
     const est = await w.evaluate(p => { const c = L.data.clips.find(x => x.path === p); return c.size * 4 / 20; }, F.a);
     await go('shortened');
     check(await say() === '2 clips shortened.', 'two clips shortened', await say());
+    await w.waitForFunction(p => (L.data.clips.find(x => x.path === p) || {}).duration, F.a, { timeout: 10000 }).catch(() => {}); // (known once its new picture is made)
     const after = await clip(F.a), p = probe(F.a);
     check(Math.abs(p.format.duration - 4) < 0.1 && p.streams.filter(s => s.codec_type === 'audio').length === 2 && p.streams[0].width === 640, 'only the trimmed part is left, with every sound track', p.format.duration);
     check(Math.abs(fs.statSync(F.a).size - est) < est * 0.25, 'about the size it said', [fs.statSync(F.a).size, est]);

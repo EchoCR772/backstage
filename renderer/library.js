@@ -63,7 +63,9 @@ const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) 
 // (one formatter each: making a new one per call was a good part of what a card cost)
 const WHEN = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const MONTH = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+const DAY = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const fmtWhen = ms => WHEN.format(new Date(ms));
+const fmtDay = ms => DAY.format(new Date(ms)); // where it can be from any year
 const fmtMonth = ms => MONTH.format(new Date(ms));
 const isToday = ms => { const a = new Date(ms), b = new Date(); return a.getDate() === b.getDate() && a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear(); };
 const fmtLen = s => { s = Math.round(s); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`; };
@@ -328,7 +330,7 @@ async function freeSpaceBox(start = 'trimmed') {
     const pic = h('span', 'sp-pic'); pic._clip = c; pics.observe(pic);
     const text = h('span', 'sp-text'), size = h('span', 'sp-size');
     const t = tab === 'trimmed' ? cut(c) : null;
-    text.append(h('b', '', clipTitle(c)), h('span', '', t ? `Keeps ${fmtLen(t.len)} of ${fmtLen(t.dur)}` : `${c.gameName}  ·  ${fmtWhen(c.date)}${c.duration ? '  ·  ' + fmtLen(c.duration) : ''}`));
+    text.append(h('b', '', clipTitle(c)), h('span', '', t ? `Keeps ${fmtLen(t.len)} of ${fmtLen(t.dur)}` : `${c.gameName}  ·  ${fmtDay(c.date)}${c.duration ? '  ·  ' + fmtLen(c.duration) : ''}`));
     el.append(tick, pic, text);
     if (t) {
       const bar = h('span', 'sp-bar'), part = h('span'); part.style.left = t.a * 100 + '%'; part.style.width = Math.max(1.5, (t.b - t.a) * 100) + '%'; bar.append(part);
@@ -340,7 +342,7 @@ async function freeSpaceBox(start = 'trimmed') {
   }
   function keptRow(o) {
     const el = h('div', 'sp-row kept'), text = h('span', 'sp-text'), size = h('span', 'sp-size');
-    text.append(h('b', '', o.name), h('span', '', `Set aside ${fmtWhen(o.at)}`));
+    text.append(h('b', '', o.name), h('span', '', `Set aside ${fmtDay(o.at)}`));
     size.append(h('b', '', fmtSize(o.size)));
     const back = h('button', 'btn sm', 'Put Back'); back.title = 'The whole clip again, with its trim';
     back.onclick = async () => {
@@ -390,6 +392,7 @@ async function freeSpaceBox(start = 'trimmed') {
   }
   let step = null;
   spaceStep = p => { if (step) step(p); };
+  spaceDraw = () => { if (list.isConnected && !busy) draw(); };
   function draw() {
     const names = Object.entries(kinds).map(([k, v]) => [k, v.name]).concat(kept.length || tab === 'kept' ? [['kept', `Kept originals (${kept.length})`]] : []);
     tabs.replaceChildren(...names.map(([k, name]) => { const b = h('button', 'chip' + (k === tab ? ' on' : ''), name); b.onclick = () => { if (busy || k === tab) return; tab = k; note = ''; draw(); list.scrollTop = 0; }; return b; }));
@@ -418,7 +421,7 @@ async function freeSpaceBox(start = 'trimmed') {
   if (chk.ok) no = chk.no;
   draw();
 }
-let spaceStep = null;
+let spaceStep = null, spaceDraw = null;
 T.onSpaceProgress(p => { if (spaceStep) spaceStep(p); });
 // ---------- reports: a problem, and replies to the ones sent ----------
 let reportsUnread = 0;
@@ -509,7 +512,7 @@ function aboutBox() {
 
 function shortcutsBox() {
   if (document.querySelector('.modal .keys')) return;
-  const rows = [['Ctrl+O', 'Open a video'], ['Ctrl+V', 'Open a video copied in File Explorer'], ['Ctrl+F', 'Search'], ['Ctrl+A', 'Select all clips'], ['Ctrl+C', 'Copy the selected clips'], ['Delete', 'Delete the selected clips'], ['F2', 'Rename'],
+  const rows = [['Ctrl+O', 'Open a video'], ['Ctrl+V', 'Open a video copied in File Explorer'], ['Ctrl+F', 'Search'], ['Ctrl+A', 'Select all clips'], ['Ctrl+C', 'Copy the selected clips, or the one under the mouse'], ['Delete', 'Delete the selected clips, or the one under the mouse'], ['F2', 'Rename the clip under the mouse'],
     ['Alt+Left / Right', 'Back / forward'], ['Ctrl+B', 'Show / hide Your Library'], ['Ctrl+,', 'Settings'], ['Ctrl+= / - / 0', 'Zoom in / out / actual size'], ['F11', 'Full screen'], ['Ctrl+/', 'This list'],
     ['', 'In the editor'], ...(window.qtKeys ? window.qtKeys() : [])];
   const grid = h('div', 'keys');
@@ -1876,7 +1879,7 @@ async function mayStopMaking() {
   askingMaking = false;
   if (!v) return false;
   if (fitting) T.fitCancel();
-  if (window.exportLeft || copyingAudio) T.cancel();
+  if (window.exportLeft || copyingAudio) { T.audioCancel(); T.cancel(); }
   for (const t = Date.now(); (fitting || window.exportLeft || copyingAudio) && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
   return true; // (Copy Video's ffmpeg stops with the app)
 }
@@ -1938,7 +1941,7 @@ async function copyAudio(c) {
   copyingAudio = true;
   const slow = setTimeout(() => libToast('Making the audio...'), 300);
   try {
-    const r = await T.qtExport({ path: c.path, as: 'audio', dest: 'clipboard' });
+    const r = await T.copyAudio(c.path);
     clearTimeout(slow);
     if (!r.ok) return libToast(r.error, 'err');
     if (r.cancelled) return;
@@ -2135,6 +2138,7 @@ let cardDown = false; // the mouse is down on a card
 let barAt = 0; // when the bar of the playing card began to take the mouse
 window.addEventListener('pointerup', () => { onBar = false; cardDown = false; }, true);
 window.addEventListener('pointercancel', () => { onBar = false; cardDown = false; }, true);
+window.addEventListener('pointermove', e => { if (!(e.buttons & 1)) cardDown = false; }, { capture: true, passive: true }); // (let go in another program after dragging a clip there: nothing says so here)
 // The bar only comes up, and takes the mouse, once the card's video shows (.canseek): until then that part of
 // the card drags or opens the clip like the rest. Not in the middle of a press either.
 function barUp(el, vid) {
@@ -2518,7 +2522,8 @@ function afterTrash(r, what) {
   if (r.cancelled) return false;
   L.mine++;
   const gone = new Set((r.trashed || []).map(p => p.toLowerCase()));
-  const under = p => [...gone].some(g => p.toLowerCase() === g || p.toLowerCase().startsWith(g + '\\') || p.toLowerCase().startsWith(g + '/'));
+  // it, or a folder it's in
+  const under = p => { for (let x = p.toLowerCase(), i = x.length; i > 0; i = Math.max(x.lastIndexOf('\\', i - 1), x.lastIndexOf('/', i - 1))) if (gone.has(x.slice(0, i))) return true; return false; };
   L.data.clips = L.data.clips.filter(c => !under(c.path));
   for (const p of [...L.sel]) if (under(p)) L.sel.delete(p);
   renderLibrary(true);
@@ -2601,8 +2606,15 @@ function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) 
 // false when the editor is still exporting one of them, and it should go on
 const mayDelete = async list => !window.qtMayDelete || window.qtMayDelete(list.map(c => c.path));
 // One clip for the Recycle Bin: no question, it goes from the library and the message offers Undo. The file
-// itself isn't touched until the message is gone; if Backstage closes before that, the clip stays.
+// itself isn't touched until the message is gone, or Backstage closes.
 const goingAway = new Set();
+// closing: what's deleted goes now
+async function deleteNow() {
+  const g = toastGone;
+  toastGone = null;
+  if (g) g();
+  for (const t = Date.now(); goingAway.size && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
+}
 async function deleteLater(c, leave) {
   if (!(await mayDelete([c]))) return;
   L.deleting = [c]; // (its new file name, when it was renamed in the editor)
@@ -2620,6 +2632,7 @@ async function deleteLater(c, leave) {
       goingAway.delete(path);
       if (!L.data.clips.some(x => x.path === path)) L.data.clips.splice(at < 0 ? 0 : at, 0, c);
       L.mine++; renderLibrary(true);
+      if (spaceDraw) spaceDraw(); // (deleted in Free Up Space: back in its list)
       if (window.qtIsOpen && window.qtIsOpen()) window.qtJoin.back(c); // (it was in the strip of joined clips)
       if (leave && window.qtIsOpen()) openQuickTrim(c); // deleted in the editor: it opens again
     },
@@ -2756,12 +2769,14 @@ $('libsort').onclick = e => {
 };
 
 // The clip a key like Delete or F2 is about when none is selected: the card under the mouse, or the one
-// reached with Tab if the mouse hasn't moved since
-let byTab = false;
+// reached with the keyboard (its ring shows). A card that only has the focus because it was clicked shows nothing
+// of that, so with the mouse somewhere else no key is about it.
+let byTab = false, byKey = null; // byKey: what got the focus with the keyboard
+window.addEventListener('focusin', e => { byKey = MK.used ? e.target : null; });
 window.addEventListener('keydown', e => { if (e.key === 'Tab') byTab = true; }, true);
 window.addEventListener('pointermove', () => { byTab = false; }, { capture: true, passive: true });
 function keyClip() {
-  const a = document.activeElement, focused = a && a._clip;
+  const a = document.activeElement, focused = a && a === byKey ? a._clip : null;
   const under = document.querySelector('#libgrid .clip:hover');
   return byTab ? focused : (under && under._clip) || focused;
 }
@@ -3179,7 +3194,8 @@ T.restarted().then(r => {
 function sayLeft(r) {
   window.exportLeft = false;
   if (r.cancelled) return;
-  if (!r.ok) libToast("The export from before the restart didn't finish. Try it again.", 'err');
+  if (r.shortened !== undefined) libToast(`Free Up Space went on after the restart: ${plural(r.shortened, '1 clip', '# clips')} shortened.`);
+  else if (!r.ok) libToast("The export from before the restart didn't finish. Try it again.", 'err');
   else if (r.copied) libToast('Copied after all. Paste into Discord with Ctrl+V.');
   else libToast('The export from before the restart is done.', null, r.out ? { text: 'Show in folder', run: () => T.reveal(r.out), ms: 12000 } : null);
   loadLibrary();

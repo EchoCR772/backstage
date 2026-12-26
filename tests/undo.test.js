@@ -77,13 +77,15 @@ const { check, done } = checker('undo');
     check(await w.evaluate(p => window.qtActivePath() === p, named), 'and Undo opens it under its new name', await w.evaluate(() => window.qtActivePath()));
     await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500);
 
-    // Backstage closed while Undo is showing: the clip stays
+    // Backstage closed while Undo is showing: the clip goes to the bin then
+    w.on('dialog', () => {}); // (Electron itself answers the page's beforeunload)
     await w.evaluate(p => { trashClips([L.data.clips.find(c => c.path === p)]); }, f[0]); await w.waitForTimeout(300);
     check(!run.errs.length, 'no errors', run.errs);
-    await app.close();
-    check(here(0), 'closing Backstage before that keeps the clip');
+    const shut = app.waitForEvent('close', { timeout: 10000 }).then(() => true, () => false);
+    await w.evaluate(() => { setTimeout(() => window.close(), 0); });
+    check(await shut && !here(0), 'closing Backstage before that deletes the clip', here(0));
     run = await launch({ name: 'undo', library: [root], keepProfile: true }); ({ app, w } = run);
-    check((await shown()).includes(f[0]), 'and it is there the next time', await shown());
+    check(!(await shown()).includes(f[0]), 'and it is gone the next time', await shown());
   } catch (e) { check(false, 'ran to the end: ' + e.message.split('\n')[0]); }
   await app.close();
   done();
