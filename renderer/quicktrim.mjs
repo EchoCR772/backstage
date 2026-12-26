@@ -7,7 +7,7 @@
 // (engine.mjs), which also drives the clock the picture follows.
 // Uses the page's shared helpers from app.js / library.js ($, h, T, icoSpan, setIco, fmt, ...).
 import { GpuPlayer, ElementPlayer } from './gpuplayer.mjs';
-import { createFx, curveAt } from './fx.mjs';
+import { createFx, curveAt, outSize } from './fx.mjs';
 import { createJoin } from './join.mjs';
 
 const Q = {
@@ -26,7 +26,7 @@ Q.hist = []; Q.future = []; Q.snap = null;
 const FX = createFx({
   Q, seekTo: t => seekTo(t), pause: () => pause(), play: () => play(), toggle: () => stageToggle(), changed: () => scheduleSave(), changedNow: () => flushSave(),
   status: (...a) => status(...a), audioChanged: () => syncSounds(), canvas: () => $('qtcanvas'), compositor: () => (Q.player && Q.player.compositor) || null, info: () => Q.info,
-  gainsChanged: () => applyGains(), canUndo: () => Q.hist.length > 0, canRedo: () => Q.future.length > 0,
+  gainsChanged: () => applyGains(), canUndo: () => (JN.cur() ? JN.canUndo() : Q.hist.length > 0), canRedo: () => (JN.cur() ? JN.canRedo() : Q.future.length > 0),
   toggleRow: key => { const g = Q.groups.find(x => x.key === key); if (g) { g.mute = !g.mute; applyGains(); buildAudioRows(); FX.renderAll(); scheduleSave(); } },
   // a sound row's volume from Edit's Properties (the side panel's slider shows the same)
   rowVolume: (key, v) => { const g = Q.groups.find(x => x.key === key); if (g) { g.vol = v; if (v > 0) g.mute = false; applyGains(); buildAudioRows(); scheduleSave(); } },
@@ -38,6 +38,7 @@ const FX = createFx({
   silentOpen: () => !!Q.silentOpen, // the side panel's silent tracks are unfolded
   // the timeline's time changed (a speed part, the trim's speed): the sound follows it
   mapChanged: m => { if (Q.session) Q.session.setMap(m); },
+  clips: () => JN,
 });
 // several clips joined into one video: the strip above Trim's timeline (join.mjs)
 const JN = createJoin({
@@ -45,10 +46,21 @@ const JN = createJoin({
   outLen: () => { const m = FX.map(); return m.toOut(Q.tout) - m.toOut(Q.tin); },
   part: () => { const m = FX.map(), a = m.toOut(Q.tin), b = m.toOut(Q.tout); return b > a ? qclamp((m.toOut(Q.t) - a) / (b - a), 0, 1) : 0; },
   marks: () => { for (const el of VL.els.values()) JN.mark(el); },
-  resized: () => fitPicture(), save: () => { if (!Q.hold) flushSave(); }, show: e => showEdit(e),
+  resized: () => fitPicture(), save: () => { if (!Q.hold) flushSave(); }, show: (e, t) => showEdit(e, t),
+  // Edit's timeline shows all of them (fx.mjs)
+  view: () => { const m = FX.map(); return { m, dur: Q.dur, in: Q.tin, out: Q.tout, a: m.toOut(Q.tin), b: m.toOut(Q.tout), fx: FX.live(), groups: Q.groups }; },
+  redraw: () => FX.redraw(), mark: x => FX.mark(x), tools: () => FX.renderTools(), seek: t => seekTo(t),
+  needsPic: l => FX.needsPic(l), draw: async (layers, info, crop) => { const pics = await FX.rasterize(layers, outSize(info, crop)); for (const l of layers) if (pics.has(l.id)) Object.assign(l, pics.get(l.id)); },
+  // the open clip with another edit, as undo does it: the playhead and the tool in use stay. Nothing is saved.
+  restore: e => { putBack({ tin: e && e.in != null ? +e.in : 0, tout: e && e.out != null ? +e.out : Q.dur, audio: (e && e.audio) || {}, fx: e && e.fx, speed: e && e.speed }); clearTimeout(Q.saveTimer); Q.saveTimer = null; },
+  // the open clip on its own, from before others were combined with it, and back to that
+  before: () => ({ path: Q.clip.path, snap: snapNow(), hist: Q.hist, future: Q.future, base: Q.editBase, held: Q.hold && dirty() ? editState() : null }),
+  goBack: b => { if (b.held && Q.level !== 'edit') setLevel('edit'); const hold = Q.hold; applySnap(b.snap); if (hold) { Q.hold = true; Q.editBase = b.base; } Q.hist = b.hist; Q.future = b.future; FX.renderTools(); showSaveState(); },
+  // combined clips save nothing with the clips, so Edit has nothing to hold back or cancel
+  holding: () => { const edit = Q.level === 'edit'; Q.hold = edit && manualSave() && !JN.cur(); Q.editBase = edit && Q.info ? snapNow() : null; qbox.classList.toggle('manual', manualSave() && !JN.cur()); showSaveState(); },
 });
 window.qtJoin = JN; // Home's Join, the card menu and the tests
-window.startJoin = async clips => { JN.start(clips); await openQuickTrim(clips[0]); };
+window.startJoin = async clips => { if (!Q.visible) Q.level = 'trim'; JN.start(clips); await openQuickTrim(clips[0]); };
 const qpct = t => (Q.dur ? t / Q.dur * 100 : 0);
 let tabSeq = 0;
 
@@ -148,6 +160,7 @@ async function closeTab(tab, quiet) {
     Q.tab = null;
     if (!quiet) {
       const again = JN.leave();
+      FX.unload();
       if (again.length) { L.sel.clear(); for (const p of again) L.sel.add(p); showSel(); }
       showEditor(false); navCommit();
     }
@@ -158,7 +171,7 @@ async function closeTab(tab, quiet) {
 window.qtCloseTabsFor = async (paths, dirs) => {
   const under = p => paths.some(x => samePathR(x, p)) || dirs.some(d => String(p).toLowerCase().startsWith(String(d).toLowerCase().replace(/[\\/]+$/, '') + (d.includes('\\') ? '\\' : '/')));
   for (const p of H.outside.keys()) if (under(p)) H.outside.delete(p);
-  JN.gone(under);
+  await JN.gone(under);
   for (const t of Q.tabs.slice()) if (under(t.clip.path)) await closeTab(t);
 };
 
@@ -207,7 +220,7 @@ async function load(tab, el) {
   Q.tin = qclamp(st ? st.tin : e && e.in != null ? +e.in : 0, 0, Q.dur);
   Q.tout = qclamp(st ? st.tout : e && e.out != null ? +e.out : Q.dur, Q.tin + 0.05, Q.dur);
   if (Q.tout - Q.tin < 0.05) { Q.tin = 0; Q.tout = Q.dur; }
-  Q.t = qclamp(st ? st.t : Q.tin, Q.tin, Q.tout);
+  Q.t = qclamp(own && JN.startAt() != null ? JN.startAt() : st ? st.t : Q.tin, Q.tin, Q.tout);
   Q.groups = groupsFrom(info, st ? st.audio : e && e.audio);
   Q.speed = cleanSpeed(st ? st.speed : e && e.speed);
   renderSpeed();
@@ -217,7 +230,7 @@ async function load(tab, el) {
   if (info.encore && Q.groups.length > 1 && (!r.silent || (r.unsure && r.unsure.length))) findSilent(gen, c.path);
   FX.load(st ? st.fx : e && e.fx);
   // a clip that already has effects opens straight in Edit
-  setLevel(JN.has(c.path) ? 'trim' : st && st.level ? st.level : FX.hasContent() ? 'edit' : 'trim', true);
+  setLevel(JN.has(c.path) ? Q.level : st && st.level ? st.level : FX.hasContent() ? 'edit' : 'trim', true);
   JN.opened();
   // added sounds: the editor may read them again if they're still there
   await allowSounds();
@@ -241,7 +254,7 @@ async function load(tab, el) {
   try {
     await audioReady;
     const specs = Q.groups.flatMap(g => g.idx.map(i => ({ key: 't' + i, path: c.path, index: i })))
-      .concat(FX.sounds().filter(x => !x.missing).map(soundSpec), pieceSpecs(c.path));
+      .concat(FX.sounds().filter(x => !x.missing).map(soundSpec), carriedSpecs(), pieceSpecs(c.path));
     if (pre && pre.session) { Q.session = pre.session; for (const x of specs) if (!Q.session.has(x.key)) await Q.session.add(x).catch(() => { /* said below */ }); }
     else if (specs.length) Q.session = await window.ClipAudio.Session.open(specs, reader);
     if (Q.session) { Q.session.setMap(FX.map()); if (Q.session.bad.size) noPreview(FX.sounds().find(x => Q.session.bad.has(x.path))); }
@@ -253,19 +266,19 @@ async function load(tab, el) {
   if (Q.peaks) drawWave(); else loadWave(gen, tab);
   if (tab.strip && tab.stripW === $('qtstrip').clientWidth) drawSavedStrip(tab); else loadStrip(gen, tab);
   schedulePrepare(400);
-  Q.hist = []; Q.future = []; Q.snap = snapNow(); FX.renderTools();
+  Q.hist = []; Q.future = []; Q.snap = snapNow(); JN.note(); FX.renderTools();
   startFrames();
   // the clips before and after this one in the list are checked next, for stepping through them
   for (const d of [1, -1]) { const n = neighbor(d); if (n && n.origin === 'encore' && n.kind !== 'export' && n.size > 0) T.silenceFirst(n.path); }
 }
 async function allowSounds() {
-  const snd = FX.sounds();
+  const snd = [...FX.sounds(), ...FX.carriedSounds()];
   Q.gone = new Set(); // added sounds whose files aren't there (undo and redo bring back sounds, not this)
   if (snd.length) { const a = await T.fxAllow(snd.map(x => x.path)); snd.forEach((x, i) => { x.missing = !(a.ok && a.found[i]); if (x.missing) Q.gone.add(x.path); }); }
 }
 // The open clip with another saved edit, without opening it again: another part of it in a join, or a join that ends.
 // Nothing is saved by this.
-async function showEdit(e) {
+async function showEdit(e, t) {
   const gen = Q.gen;
   clearTimeout(Q.saveTimer); Q.saveTimer = null;
   pause();
@@ -277,7 +290,7 @@ async function showEdit(e) {
   FX.load(e && e.fx);
   if (Q.session) Q.session.setMap(FX.map());
   Q.hist = []; Q.future = []; Q.snap = snapNow(); FX.renderTools();
-  seekTo(Q.tin);
+  seekTo(t != null ? qclamp(t, Q.tin, Q.tout) : Q.tin);
   drawWave();
   await allowSounds();
   if (gen === Q.gen) syncSounds();
@@ -310,6 +323,8 @@ async function findSilent(gen, path) {
 }
 window.qtFx = FX; // tests reach the effects through this
 // added sounds sit on the timeline (out): they play at their own speed wherever the clip is sped up
+// what an earlier combined clip's music plays on with over this one ('c')
+const carriedSpecs = () => FX.carriedSounds().filter(x => !(Q.gone && Q.gone.has(x.path))).map(x => ({ ...soundSpec(x), key: 'c' + x.id }));
 const soundSpec = x => ({ key: 's' + x.id, path: x.path, index: 0, offset: x.from - x.at, from: x.from, to: x.to, out: true });
 // pieces of the clip's own sound rows (after a razor cut): each plays its part of every track in its row
 function pieceSpecs(path) {
@@ -324,12 +339,12 @@ function pieceSpecs(path) {
 function noPreview(x) { if (x) status(`"${x.name}" can't be played here, but it will be in the export.`, null, 8000); }
 // the added sounds or the pieces changed: the audio engine plays exactly those, where they are now
 async function syncSounds() {
-  const specs = FX.sounds().filter(x => !x.missing).map(soundSpec).concat(Q.clip ? pieceSpecs(Q.clip.path) : []);
+  const specs = FX.sounds().filter(x => !x.missing).map(soundSpec).concat(carriedSpecs(), Q.clip ? pieceSpecs(Q.clip.path) : []);
   if (!Q.session && specs.length) {
     try { await audioReady; Q.session = await window.ClipAudio.Session.open([], reader); Q.session.setMap(FX.map()); } catch (e) { return; }
   }
   if (Q.session) {
-    for (const key of [...Q.session.tracks.keys()]) if ((key[0] === 's' || key[0] === 'p') && !specs.some(x => x.key === key)) Q.session.remove(key);
+    for (const key of [...Q.session.tracks.keys()]) if ('spc'.includes(key[0]) && !specs.some(x => x.key === key)) Q.session.remove(key);
     for (const sp of specs) {
       const t = Q.session.tracks.get(sp.key);
       if (!t) { try { await Q.session.add(sp); } catch (e) { if (!Q.session) return; noPreview(FX.sounds().find(x => x.path === sp.path)); } }
@@ -348,10 +363,11 @@ function unload() {
   pause();
   flushSave();
   if (tab && Q.info) tab.st = tabState();
-  FX.unload();
+  FX.unload(JN.inEdit());
   if (tab) tab.peaks = Q.peaks;
   closeMedia();
-  if (clip) Q.away = Q.unsaved ? Q.saving.then(() => T.qtClose(clip.path)) : T.qtClose(clip.path);
+  const letGo = () => (JN.holds(clip.path) ? null : T.qtClose(clip.path));
+  if (clip) Q.away = Q.unsaved ? Q.saving.then(letGo) : letGo();
   Q.loaded = null; Q.clip = null; Q.info = null;
   return Q.away;
 }
@@ -462,7 +478,7 @@ let deleting = false;
 async function deleteOpen() {
   if (deleting || !Q.clip) return;
   deleting = true;
-  const next = JN.beside() || neighbor(1) || neighbor(-1); // (joined clips: the next one in the strip)
+  const next = JN.next() || neighbor(1) || neighbor(-1); // (joined clips: the next one in the strip)
   try { await trashClips([Q.clip], async () => { if (next) { await goClip(next); await Q.away; } }); } finally { deleting = false; }
 }
 
@@ -477,10 +493,10 @@ function setLevel(level, quiet) {
   Q.level = level === 'edit' ? 'edit' : 'trim';
   const edit = Q.level === 'edit';
   if (Q.saveTimer && Q.saveTimer !== -1) flushSave(); // a change made in Trim saves before Edit starts holding
-  Q.hold = edit && manualSave();
+  Q.hold = edit && manualSave() && !JN.cur();
   Q.editBase = edit ? snapNow() : null;
   qbox.classList.toggle('edit', edit); qbox.classList.toggle('trim', !edit);
-  qbox.classList.toggle('manual', manualSave());
+  qbox.classList.toggle('manual', manualSave() && !JN.cur());
   applyUi();
   sideMode();
   if (!edit) $('qt').classList.remove('fxsel');
@@ -806,7 +822,8 @@ $('etlplay').onclick = toggle;
 $('fsplay').onclick = toggle;
 // paused, the playhead can leave the trim (I and O then make it longer); playing stays inside it, and so does
 // full screen, which only shows the trim
-const roam = () => !Q.playing && !Q.wasPlaying && !FS.on;
+// (nor does Edit's playhead with several clips: the next one starts there)
+const roam = () => !Q.playing && !Q.wasPlaying && !FS.on && !(Q.level === 'edit' && FX.stitch());
 const inReach = t => (roam() ? qclamp(t, 0, Q.dur) : qclamp(t, Q.tin, Q.tout));
 function seekTo(t) {
   Q.t = inReach(t);
@@ -816,15 +833,18 @@ function seekTo(t) {
 }
 const now = () => (Q.playing ? clock() : Q.t);
 // Trim's and Edit's transport bars have the same buttons
-$('qttostart').onclick = $('etltostart').onclick = () => seekTo(Q.tin);
+// Edit's timeline with several clips: every step counts over all of them
+const stepBy = (clip, video = clip) => { if (!FX.nudge(video)) seekTo(now() + clip); };
+const toStart = () => { if (!FX.ends(false)) seekTo(Q.tin); }, toEnd = () => { pause(); if (!FX.ends(true)) seekTo(Q.tout - 1 / Q.fps); };
+$('qttostart').onclick = $('etltostart').onclick = () => toStart();
 $('qtmarkin').onclick = $('etlmarkin').onclick = () => markIn(now());
 $('qtmarkout').onclick = $('etlmarkout').onclick = () => markOut(now());
-$('qtfback').onclick = $('etlfback').onclick = () => { pause(); seekTo(Q.t - 1 / Q.fps); };
-$('qtffwd').onclick = $('etlffwd').onclick = () => { pause(); seekTo(Q.t + 1 / Q.fps); };
+$('qtfback').onclick = $('etlfback').onclick = () => { pause(); stepBy(-1 / Q.fps); };
+$('qtffwd').onclick = $('etlffwd').onclick = () => { pause(); stepBy(1 / Q.fps); };
 window.qtDropFile = (p, x, y) => (Q.info && !Q.exporting ? FX.dropFile(p, x, y) : null);
-$('qttoend').onclick = $('etltoend').onclick = () => { pause(); seekTo(Q.tout - 1 / Q.fps); };
-$('qtback').onclick = $('etlback').onclick = $('fsback').onclick = () => seekTo(now() - skipSecs());
-$('qtfwd').onclick = $('etlfwd').onclick = $('fsfwd').onclick = () => seekTo(now() + skipSecs());
+$('qttoend').onclick = $('etltoend').onclick = () => toEnd();
+$('qtback').onclick = $('etlback').onclick = $('fsback').onclick = () => stepBy(-skipSecs());
+$('qtfwd').onclick = $('etlfwd').onclick = $('fsfwd').onclick = () => stepBy(skipSecs());
 // Settings > Skip length: the buttons show and say how far they go
 window.qtSkipChanged = () => {
   const n = skipSecs();
@@ -950,10 +970,11 @@ function frame() {
   $('qtshadeR').style.width = (100 - qpct(Q.tout)) + '%';
   // Edit shows the timeline's time; Trim the clip's
   $('qtcur').textContent = fmt(Q.t);
-  $('etlcur').textContent = fmt(ot);
+  const all = Q.level === 'edit' && FX.stitch(); // (with several clips: of the whole video)
+  if (!FX.moving()) $('etlcur').textContent = fmt(all ? Math.max(0, ot + all.off) : ot);
   // with another speed, the length and size are those of the file it makes
   const outLen = oz - oa;
-  $('etllen').textContent = fmt(outLen);
+  $('etllen').textContent = fmt(all ? all.total : outLen);
   $('qtlen').textContent = fmt(outLen);
   $('qtof').textContent = ` of ${fmt(Q.dur)}`;
   const whole = Q.tin <= 0.01 && Q.tout >= Q.dur - 0.01 && m.identity, sz = Q.info && Q.info.size;
@@ -1139,10 +1160,15 @@ function pushHistory() {
   Q.snap = s;
   FX.renderTools();
 }
-function undo() { if (!Q.info) return; flushSave(); if (!Q.hist.length) return; Q.future.push(Q.snap); applySnap(Q.hist.pop()); }
-function redo() { if (!Q.info) return; flushSave(); if (!Q.future.length) return; Q.hist.push(Q.snap); applySnap(Q.future.pop()); }
+function undo() { if (!Q.info) return; if (JN.cur()) { JN.undo(); return; } flushSave(); if (!Q.hist.length) return; Q.future.push(Q.snap); applySnap(Q.hist.pop()); }
+function redo() { if (!Q.info) return; if (JN.cur()) { JN.redo(); return; } flushSave(); if (!Q.future.length) return; Q.hist.push(Q.snap); applySnap(Q.future.pop()); }
 function applySnap(s) {
-  const o = JSON.parse(s);
+  putBack(JSON.parse(s));
+  Q.snap = s;
+  Q.saveTimer = -1;
+  flushSave();
+}
+function putBack(o) {
   pause();
   Q.tin = o.tin; Q.tout = o.tout;
   Q.speed = cleanSpeed(o.speed); renderSpeed();
@@ -1150,16 +1176,13 @@ function applySnap(s) {
   FX.load(o.fx, true); // keeps the tool in use (drawing goes on after Ctrl+Z)
   for (const x of FX.sounds()) if (Q.gone && Q.gone.has(x.path)) x.missing = true;
   if (Q.session) Q.session.setMap(FX.map());
-  Q.snap = s;
   seekTo(qclamp(Q.t, Q.tin, Q.tout));
   drawWave();
   syncSounds();
-  Q.saveTimer = -1;
-  flushSave();
 }
 $('qtundo').onclick = () => undo();
 $('qtredo').onclick = () => redo();
-function scheduleSave() { clearTimeout(Q.saveTimer); Q.saveTimer = setTimeout(flushSave, 250); schedulePrepare(); }
+function scheduleSave() { if (JN.cur()) FX.moved(); clearTimeout(Q.saveTimer); Q.saveTimer = setTimeout(flushSave, 250); schedulePrepare(); }
 // make the trimmed clip in the background so Copy Video and dragging the card are instant
 function schedulePrepare(ms = 900) {
   clearTimeout(Q.prepTimer);
@@ -1179,7 +1202,7 @@ function flushSave() {
   // belongs to the next step (two quick strokes were undone together)
   pushHistory();
   const e = hold ? null : editState(), own = JN.cur(); // own: a joined clip, whose changes stay in the strip
-  if (own && !hold) JN.keepEdit(own, e);
+  if (own && !hold) { JN.keepEdit(own, e); JN.note(); }
   const drawn = FX.rasterize(); // text, pictures, shapes and drawings as PNGs for the export
   Q.unsaved++;
   if (!hold && !own) Q.lastSave = { clip, e };
@@ -1325,7 +1348,9 @@ function applyGains() {
   const cuts = FX.cuts();
   for (const g of Q.groups) for (const i of g.idx) Q.session.setGain('t' + i, g.mute || cuts[g.key] ? 0 : g.vol * curveAt(vp[g.key], t) * k);
   if (Object.keys(cuts).length) for (const sp of pieceSpecs('')) { const g = Q.groups.find(x => x.key === sp.row), p = sp.piece; Q.session.setGain(sp.key, g.mute || p.mute ? 0 : g.vol * (p.vol ?? 1) * curveAt(vp[g.key], t) * k); }
-  for (const x of FX.sounds()) Q.session.setGain('s' + x.id, FX.aMuted(x) ? 0 : x.vol * curveAt(vp['s:' + x.id], o) * k);
+  // (one that runs on over the next clip isn't faded with this one)
+  for (const x of FX.sounds()) Q.session.setGain('s' + x.id, FX.aMuted(x) ? 0 : x.vol * curveAt(vp['s:' + x.id], o) * (x.on ? 1 : k));
+  for (const x of FX.carriedSounds()) Q.session.setGain('c' + x.id, x.vol * curveAt(x.pts, o - x.at));
 }
 
 // listening volume (shared with the rest of the app; never changes the export)
@@ -1395,8 +1420,8 @@ async function exportAs(as, dest, target) {
   if (!Q.saveTimer) Q.saveTimer = -1; // make sure the effects' pictures are saved
   await flushSave();
   // Copy Video is usually ready already; only show progress if it takes a moment
-  const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Joining ${joined.length} clips...` : dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
-  const r = joined ? await T.qtJoin({ paths: joined, edits: JN.edits(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
+  const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Combining ${joined.length} clips...` : dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
+  const r = joined ? await T.qtJoin({ paths: joined, edits: await JN.forExport(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0 });
   clearTimeout(slow);
   Q.exporting = false;
   $('qt').classList.remove('busy');
@@ -1597,14 +1622,14 @@ function onKey(e) {
   if (k === ' ') toggle();
   else if (k === 'i') markIn(now());
   else if (k === 'o') markOut(now());
-  else if (k === 'arrowleft') { pause(); seekTo(Q.t - (e.shiftKey ? 1 : frameStep)); }
-  else if (k === 'arrowright') { pause(); seekTo(Q.t + (e.shiftKey ? 1 : frameStep)); }
-  else if (k === ',') { pause(); seekTo(Q.t - frameStep); }
-  else if (k === '.') { pause(); seekTo(Q.t + frameStep); }
-  else if (k === 'j') seekTo(now() - skipSecs());
-  else if (k === 'l') seekTo(now() + skipSecs());
-  else if (k === 'home') seekTo(Q.tin);
-  else if (k === 'end') { pause(); seekTo(Q.tout - frameStep); }
+  else if (k === 'arrowleft') { pause(); stepBy(-(e.shiftKey ? 1 : frameStep)); }
+  else if (k === 'arrowright') { pause(); stepBy(e.shiftKey ? 1 : frameStep); }
+  else if (k === ',') { pause(); stepBy(-frameStep); }
+  else if (k === '.') { pause(); stepBy(frameStep); }
+  else if (k === 'j') stepBy(-skipSecs());
+  else if (k === 'l') stepBy(skipSecs());
+  else if (k === 'home') toStart();
+  else if (k === 'end') toEnd();
   else handled = false;
   if (handled) e.preventDefault();
 }

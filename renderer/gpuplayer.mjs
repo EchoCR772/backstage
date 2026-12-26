@@ -498,3 +498,20 @@ export class ElementPlayer {
   async thumbnails() { /* the plain player doesn't make timeline pictures */ }
   close() { this.stop(); this.v.removeAttribute('src'); this.v.load(); }
 }
+
+// Pictures of a file that isn't playing (Edit's timeline: the other clips of a combined video): thumbnails() and close()
+export async function frameSource(path) {
+  const p = new GpuPlayer();
+  p.input = new Input({
+    formats: ALL_FORMATS,
+    source: new CustomSource({ getSize: () => T.fileSize(path), read: (a, b) => T.readRange(path, a, b), prefetchProfile: 'fileSystem' }),
+  });
+  p.gen = 0;
+  p.close = () => { if (!p.closed) { p.closed = true; p.input.dispose(); } };
+  try {
+    p.track = await p.input.getPrimaryVideoTrack();
+    if (!p.track || !(await p.track.canDecode()) || p.track.rotation) throw new Error("It can't be decoded.");
+    p.zero = await fileStart(p.input);
+    return p;
+  } catch (e) { p.close(); throw e; }
+}

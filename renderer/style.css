@@ -1367,6 +1367,12 @@ button.sp-row:hover{background:var(--panel2)}
 .qj-link:hover{color:#fff}
 #qt.busy .qj{pointer-events:none;opacity:.55}
 .qj-foot{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.trk-b.cb.ab.off{opacity:.38}
+.trk-b.vb[data-v]{cursor:grab}
+.trk-b.vb[data-v]:not(.sel){border-color:rgba(255,255,255,.28)}
+.trk-b.vb.drag{background-color:#1a191c;background-size:auto 100%;background-repeat:repeat-x;opacity:.92;z-index:5;cursor:grabbing;box-shadow:0 4px 14px rgba(0,0,0,.6)}
+.trk-drop{position:absolute;top:3px;bottom:3px;width:110px;z-index:5;display:flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:600;color:#fff;background:color-mix(in srgb,var(--acc) 45%,#101013);border:1px dashed var(--acc);border-radius:3px;pointer-events:none}
+#etlclips{margin-left:10px}
 #qtjoinnote{margin-left:8px;color:var(--mute);font-size:12px;font-weight:400}
 #qtjoinnote[hidden]{display:none}
 .qj-foot b{color:var(--text);font-weight:600}

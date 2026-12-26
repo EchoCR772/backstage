@@ -2311,7 +2311,7 @@ function showMenu(x, y, c, el) {
     openMenu(x, y, [
       { icon: 'copy', text: `Copy ${many.length} Videos`, run: () => copyClips(many) },
       ...(many.some(x => madeSize(x) > discordBytes()) ? [{ icon: 'copy', text: `Copy each under ${discordSize()} (Discord)`, run: () => fitClips(many) }] : []),
-      { icon: 'join', text: `Join ${many.length} Clips`, run: () => joinClips(inOrder()), disabled: many.length > JOIN_MAX },
+      { icon: 'join', text: `Combine ${many.length} Clips`, run: () => joinClips(inOrder()), disabled: many.length > JOIN_MAX },
       many.some(x => !x.fav) ? { icon: 'star', text: `Add ${many.length} to Favorites`, run: () => setFav(many, true) }
         : { icon: 'star', text: `Remove ${many.length} from Favorites`, run: () => setFav(many, false) },
       '-',
@@ -2320,9 +2320,9 @@ function showMenu(x, y, c, el) {
     return;
   }
   // in the editor: another clip can be put after the open one, or in and out of the strip
-  const jn = window.qtJoin, ed = el && el.classList.contains('lc') && !document.body.classList.contains('editlevel') && window.qtActiveClip();
-  const join = !ed ? [] : jn.shown() ? [jn.has(c.path) ? { icon: 'x', text: 'Take Out of Join', run: () => jn.take(c) } : { icon: 'join', text: 'Add to Join', run: () => jn.put(c), disabled: jn.count() >= JOIN_MAX }]
-    : samePathR(ed.path, c.path) ? [] : [{ icon: 'join', text: 'Join to the Open Clip', run: () => jn.start([ed, c]) }];
+  const jn = window.qtJoin, ed = el && el.classList.contains('lc') && window.qtActiveClip();
+  const join = !ed ? [] : jn.shown() || jn.on() ? [jn.has(c.path) ? { icon: 'x', text: 'Take Out', run: () => jn.take(c) } : { icon: 'join', text: 'Add to Combined Video', run: () => jn.put(c), disabled: jn.count() >= JOIN_MAX }]
+    : samePathR(ed.path, c.path) ? [] : [{ icon: 'join', text: 'Combine with the Open Clip', run: () => jn.beside(c) }];
   openMenu(x, y, [
     { icon: 'copy', text: 'Copy Video', run: () => copyClips([c]) },
     ...(madeSize(c) > discordBytes() ? [{ icon: 'copy', text: `Copy under ${discordSize()} (Discord)`, run: () => fitClips([c]) }] : []),

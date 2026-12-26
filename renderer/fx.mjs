@@ -17,7 +17,13 @@
 // `at`. A row stays linked to the video (its pieces can't slide out of step) until it's unlinked. Items move in time and between
 // tracks and never overlap on one track. The timeline zooms (slider, Ctrl+wheel) and scrolls
 // (overview strip, Shift+wheel).
+// Several clips combined into one video (join.mjs) sit one after another on V1, each only its trimmed part. One of them is
+// open: F.fx, F.map and Q are its, and every time in here stays on its own timeline; F.st says where the others are (their
+// `d` turns their own timeline's time into the open clip's). A press on another clip's things opens that clip first and
+// then goes on as if it had been open (foreign).
 // Uses the page's shared helpers (h, icoSpan, fmt, parse, T, openMenu).
+
+import { frameSource } from './gpuplayer.mjs';
 
 const $ = id => document.getElementById(id);
 const uid = () => Math.random().toString(36).slice(2, 9);
@@ -52,6 +58,16 @@ export function curveAt(pts, t) {
     if (t < pts[i][0]) { const [t1, v1] = pts[i - 1], [t2, v2] = pts[i]; return t2 - t1 > 1e-4 ? v1 + (v2 - v1) * (t - t1) / (t2 - t1) : v2; }
   }
   return pts[pts.length - 1][1];
+}
+// the volume points of the part a..b of a sound, counted from a. Where the line is cut it gets a point, so the
+// part sounds the same as before.
+export function cutPts(pts, a, b) {
+  if (!pts || !pts.length) return [];
+  const out = pts.filter(p => p[0] >= a && p[0] <= b).map(([dt, v]) => [r4(dt - a), v]);
+  const edge = (at, d) => { if (!out.some(p => Math.abs(p[0] - d) < 0.0005)) out.push([r4(d), Math.round(curveAt(pts, at) * 1000) / 1000]); };
+  if (pts[0][0] < a) edge(a, 0);
+  if (pts[pts.length - 1][0] > b) edge(b, b - a);
+  return out.sort((p, q) => p[0] - q[0]);
 }
 // A zoom can have steps: { t (clip time), box, ease (seconds) }. From each step's time the zoom moves
 // on from where it was to that step's box over `ease` (smoothstep), so one zoom can go 2x, then 3x,
@@ -179,11 +195,12 @@ const labelOf = l => (l.type === 'speed' ? `${l.rate}×${l.mute ? ', muted' : ''
 
 export function createFx(ctx) {
   // ctx: { Q, seekTo(t), pause(), toggle(), changed(), changedNow() (save the undo step now), status(),
-  //        audioChanged(), canvas(), compositor() (the WebGPU player's, or null), info(), gainsChanged(), canUndo(), canRedo() }
+  //        audioChanged(), canvas(), compositor() (the WebGPU player's, or null), info(), gainsChanged(), canUndo(), canRedo(),
+  //        clips() (join.mjs: the clips combined) }
   const F = {
     fx: emptyFx(), sel: null, tool: null, drag: null, cropAspect: 0, cropLock: false, draft: null, peaks: new Map(), ver: 0, drawKey: '',
     brush: { c: '#f23f43', s: 0.008, e: false }, clipboard: null,
-    on: false, v: { t0: 0, t1: 1 }, mode: 'select', snapOn: lsGet('fxSnap', true), tab: lsGet('fxTab', 'text'), panelOff: false,
+    on: false, v: { t0: 0, t1: 1 }, st: null, gv: null, carry: { layers: [], sounds: [] }, order: null, ghost: null, mode: 'select', snapOn: lsGet('fxSnap', true), tab: lsGet('fxTab', 'text'), panelOff: false,
   };
   const Q = ctx.Q;
   const view = $('qtview'), edit = $('qtedit'), levels = $('qtlevels'), tracksEl = $('qttracks');
@@ -200,7 +217,7 @@ export function createFx(ctx) {
   const info = () => ctx.info() || {};
   const out = () => outSize(info(), F.fx.crop);
   const aspect = () => { const o = out(); return o.w / o.h; };
-  const bump = () => { F.ver++; syncMap(); };
+  const bump = () => { F.ver++; syncMap(); syncStitch(); };
   const span = x => (isSound(x) || isPiece(x) ? { start: x.at, end: x.at + (x.to - x.from) } : { start: x.start, end: x.end });
   const vt = i => F.fx.vtracks[i] || (F.fx.vtracks[i] = {});
   const at = i => F.fx.atracks[i] || (F.fx.atracks[i] = {});
@@ -251,9 +268,103 @@ export function createFx(ctx) {
   // an item's own time <-> timeline time; the playhead in an item's own time; where its time ends
   const toTl = (x, t) => (clipKind(x) ? M().toOut(t) : t);
   const nowIn = x => (clipKind(x) ? Q.t : M().toOut(Q.t));
-  const seekOwn = (x, t) => ctx.seekTo(clipKind(x) ? t : M().toClip(t));
-  const limit = kind => (kind === 'z' || kind === 'sp' || kind.startsWith('p:') ? Q.dur : M().outDur);
-  const phT = () => M().toOut(Q.t);
+  const seekOwn = (x, t) => (clipKind(x) ? ctx.seekTo(t) : seekAt(t));
+  const ownTime = kind => kind === 'z' || kind === 'sp' || kind.startsWith('p:');
+  const limit = kind => (ownTime(kind) ? Q.dur : F.st ? F.st.total - F.st.off : M().outDur);
+  const lowest = kind => (F.st && !ownTime(kind) ? -F.st.off : 0);
+  const phT = () => (F.ghost != null && F.st ? F.ghost - F.st.off : M().toOut(Q.t));
+
+  // ---------- several clips, one after another ----------
+  const JN = () => ctx.clips();
+  // every clip on the timeline as it's drawn: { open, d, m, a, b, fx, groups, x (its place in join.mjs), path }.
+  // One clip on its own is the only one, all of it.
+  const views = () => (F.st ? F.st.list : [{ open: true, d: 0, m: M(), a: 0, b: M().outDur, fx: F.fx, groups: Q.groups, path: Q.clip ? Q.clip.path : '', dur: Q.dur }]);
+  const openView = () => views().find(v => v.open);
+  // the part of the timeline an item shows on: nothing past its clip's end, unless it runs on
+  function shows(x, v) {
+    const sp = span(x);
+    if (clipKind(x)) return { start: v.d + v.m.toOut(sp.start), end: v.d + v.m.toOut(sp.end) };
+    if (!F.st || (F.drag && F.drag.x === x)) return { start: v.d + sp.start, end: v.d + sp.end };
+    return { start: v.d + Math.max(sp.start, v.a), end: v.d + (x.on ? sp.end : Math.min(sp.end, v.b)) };
+  }
+  function syncStitch() {
+    if (!Q.info) return; // (between two clips it stays as it was)
+    const was = F.st, lay = JN().layout(F.order);
+    if (!lay) {
+      F.st = null; F.gv = null; F.carry = { layers: [], sounds: [] };
+      if (was) { F.fitAll = false; fitView(true); }
+      return;
+    }
+    const me = lay.list[lay.i], d = F.drag;
+    // the open clip's start is being dragged: the others only close up once it's let go
+    const wait = d && d.trim === 'in' && was && was.list.length === lay.list.length;
+    if (wait) { for (const [n, v] of lay.list.entries()) v.at = was.list[n].at; me.at = me.a + was.off; lay.total = was.total; }
+    F.st = { ...lay, off: me.at - me.a };
+    for (const v of lay.list) v.d = v.at - v.a - F.st.off;
+    // a song that runs on keeps its place in the video when its clip's start is trimmed
+    if (!d) {
+      const on = F.songs;
+      if (on && on.x === me.x && Math.abs(on.a - me.a) > 0.0005 && on.sig === M().sig) for (const s of F.fx.sounds) if (s.on) s.at += me.a - on.a;
+      F.songs = { x: me.x, a: me.a, sig: M().sig };
+    }
+    F.carry = JN().carried(lay, lay.i);
+    const sig = JSON.stringify(F.carry.sounds.map(s => [s.id, s.at, s.from, s.to]));
+    if (sig !== F.carrySig) { F.carrySig = sig; if (Q.session && !d) ctx.audioChanged(); }
+    if (!was || !F.gv || (F.fitAll && was.list.length !== lay.list.length)) fitView(true);
+    else F.v = { t0: F.gv.t0 - F.st.off, t1: F.gv.t1 - F.st.off };
+  }
+  // the clip at a moment of the whole video
+  function clipAt(g) {
+    const l = F.st.list, i = l.findIndex(v => g < v.at + v.len - 1e-6);
+    return l[i < 0 ? l.length - 1 : i];
+  }
+  // The playhead to a moment of the timeline. In another clip: that clip is opened there. While one is on its way in, the
+  // playhead is already where it goes (F.ghost), and only the last place asked for counts.
+  function seekAt(o) {
+    if (!F.st) { ctx.seekTo(M().toClip(o)); return; }
+    if (Q.exporting) return;
+    const g = clamp(o + F.st.off, 0, Math.max(0, F.st.total - 0.001)), v = clipAt(g);
+    if (v.open && Q.info && !F.moving) { ctx.seekTo(clamp(M().toClip(g - F.st.off), Q.tin, Q.tout)); return; }
+    F.goal = F.ghost = g;
+    positionPh();
+    if (!F.moving) F.moving = move().finally(() => { F.moving = null; F.ghost = null; });
+  }
+  async function move() {
+    let was = Q.playing;
+    ctx.pause();
+    while (F.goal != null && F.st) {
+      const g = F.goal, v = clipAt(g);
+      F.goal = null;
+      if (!await JN().goItem(v.x, v.m.toClip(clamp(g - v.at + v.a, v.a, v.b)))) { F.goal = null; was = false; }
+    }
+    F.ghost = null;
+    if (was) ctx.play();
+  }
+  const arrived = async () => { while (F.moving) await F.moving; };
+  // what was moved, added or stretched: whether it runs on past its clip's end; one that starts over another clip now
+  // belongs to that one
+  function runsOn(x, v = openView()) { if (F.st && (span(x).end > v.b + 0.01)) x.on = true; else delete x.on; }
+  // a part that wasn't showing (past the clip's end) doesn't come back by moving it
+  function onlyShown(x) {
+    const v = openView();
+    if (!F.st || clipKind(x) || x.on) return;
+    if (isSound(x)) x.to = Math.min(x.to, Math.max(x.from + 0.1, x.from + v.b - x.at)); else x.end = Math.min(x.end, Math.max(x.start + 0.1, v.b));
+  }
+  function rehome(x) {
+    if (!F.st || clipKind(x)) return;
+    const g = span(x).start + F.st.off, v = clipAt(Math.max(0, g + 1e-4));
+    runsOn(x);
+    if (v.open) return;
+    const list = isSound(x) ? 'sounds' : 'layers', y = copy(x), own = g - v.at + v.a;
+    F.fx[list] = F.fx[list].filter(z => z !== x);
+    setStart(y, own);
+    runsOn(y, v);
+    delete y.png; delete y.sig;
+    JN().give(v.x, e => e.fx[list].push(y));
+    F.sel = null;
+    seekAt(own + v.d + 0.001);
+    arrived().then(() => { if (F.on && find(y.id)) select(y.id, true); });
+  }
   const aMuted = s => !!s.mute || !!(F.fx.atracks[s.track || 0] && F.fx.atracks[s.track || 0].mute);
 
   // ---------- loading / saving ----------
@@ -279,11 +390,16 @@ export function createFx(ctx) {
     }
     if (same) {
       if (F.sel && !find(F.sel) && !selRow() && !selFade()) F.sel = null;
+      F.songs = null;
       bump(); renderAll();
       return;
     }
-    F.sel = null; F.tool = null; F.peaks = new Map(); resetThumbs(); bump();
-    fitView(true);
+    F.sel = null; F.tool = null;
+    const many = !!JN().layout();
+    F.songs = null;
+    if (!many) { F.peaks = new Map(); resetThumbs(); }
+    bump();
+    if (!many) fitView(true);
     renderAll();
   }
   const hasContent = f => !!(f.crop || f.layers.length || f.sounds.length || Object.values(f.vpts).some(p => p && p.length) || Object.values(f.fades).some(Boolean) || Object.keys(f.cuts || {}).length);
@@ -303,11 +419,11 @@ export function createFx(ctx) {
     for (const s of F.fx.sounds) if (s.pts && s.pts.length) m['s:' + s.id] = s.pts.map(([dt, v]) => [s.at + dt, v]);
     return m;
   }
-  const hasVisual = () => !!(F.fx.crop || F.fx.layers.some(l => !vHidden(l)) || F.fx.fades.vin || F.fx.fades.vout);
+  const hasVisual = () => !!(F.fx.crop || F.carry.layers.length || F.fx.layers.some(l => !vHidden(l)) || F.fx.fades.vin || F.fx.fades.vout);
   // draw every text/picture/shape/drawing at the export's size as a PNG main can burn in
   // (resolves to each layer's picture by its id: the editor may have moved on to another clip by then)
-  async function rasterize() {
-    const o = out(), layers = F.fx.layers.slice(), pics = new Map();
+  async function rasterize(layers = F.fx.layers.slice(), o = out()) {
+    const pics = new Map();
     for (const l of layers) {
       if (!OVER.has(l.type)) continue;
       const sig = JSON.stringify([o.w, o.h, l.type, l.text, l.x, l.y, l.size, l.color, l.bold, l.style, l.url, l.w, l.ar, l.shape, l.box, l.x1, l.y1, l.x2, l.y2, l.fill, l.stroke, l.strokes]);
@@ -357,7 +473,7 @@ export function createFx(ctx) {
   // With the compositor (WebGPU) the levels go to the player instead of the page.
   function drawLevels(t, w, hh, comp) {
     const dpr = devicePixelRatio || 1;
-    const ot = M().toOut(t), on = F.fx.layers.filter(l => !onV1(l) && !vHidden(l) && ot >= l.start && ot < l.end);
+    const ot = M().toOut(t), me = openView(), on = [...F.fx.layers.filter(l => !onV1(l) && !vHidden(l) && ot >= l.start && ot < shows(l, me).end), ...F.carry.layers.filter(l => ot >= l.start && ot < l.end)];
     const key = [comp ? comp.id : 0, F.ver, w, hh, dpr, on.map(l => l.id + (l.type === 'image' && !imageFor(l.url).complete ? '?' : '')).join(',')].join('|');
     if (key === F.drawKey) return;
     F.drawKey = key;
@@ -648,24 +764,29 @@ export function createFx(ctx) {
   }
 
   // ---------- tracks: placing things without overlaps ----------
-  const onTrack = (kind, i, skip) => pool(kind).filter(x => (kind === 'z' || kind === 'sp' || (x.track | 0) === i) && x.id !== skip).map(x => ({ id: x.id, ...span(x) }));
+  const onTrack = (kind, i, skip) => {
+    if (!F.st || ownTime(kind)) return pool(kind).filter(x => (kind === 'z' || kind === 'sp' || (x.track | 0) === i) && x.id !== skip).map(x => ({ id: x.id, ...span(x) }));
+    return F.st.list.flatMap(v => itemsOf(v, kind).filter(x => (x.track | 0) === i && x.id !== skip).map(x => ({ id: x.id, ...shows(x, v) }))).filter(o => o.end > o.start + 1e-6);
+  };
+  const itemsOf = (v, kind) => (kind === 'a' ? v.fx.sounds : v.fx.layers.filter(l => !onV1(l)));
+  const tracksOf = (kind, skip) => Math.max(0, ...views().flatMap(v => itemsOf(v, kind).filter(x => x.id !== skip).map(x => (x.track | 0) + 1)));
   // the room an item has on its track: from the end of the one before to the start of the one after
   function room(kind, i, x, o) {
     const sp = span(o);
-    let lo = 0, hi = limit(kind);
+    let lo = lowest(kind), hi = limit(kind);
     for (const y of onTrack(kind, i, x.id)) { if (y.end <= sp.start + 1e-6) lo = Math.max(lo, y.end); if (y.start >= sp.end - 1e-6) hi = Math.min(hi, y.start); }
     return { lo, hi };
   }
   const free = (kind, i, s, len, skip) => onTrack(kind, i, skip).every(o => s + len <= o.start + 1e-6 || s >= o.end - 1e-6);
   // the start nearest `s` on track i where `len` fits (or null when there's no room near it)
   function fitAt(kind, i, s, len, skip) {
-    const end = limit(kind);
-    s = clamp(s, 0, Math.max(0, end - len));
+    const end = limit(kind), first = lowest(kind);
+    s = clamp(s, first, Math.max(first, end - len));
     if (free(kind, i, s, len, skip)) return s;
     const cands = [];
     for (const o of onTrack(kind, i, skip)) cands.push(o.end, o.start - len);
     cands.sort((a, b) => Math.abs(a - s) - Math.abs(b - s));
-    for (const c of cands) if (c >= -1e-6 && c + len <= end + 1e-6 && free(kind, i, c, len, skip) && Math.abs(c - s) < Math.max(len, 2)) return Math.max(0, c);
+    for (const c of cands) if (c >= first - 1e-6 && c + len <= end + 1e-6 && free(kind, i, c, len, skip) && Math.abs(c - s) < Math.max(len, 2)) return Math.max(first, c);
     return null;
   }
   // a new item goes on the lowest track with room, else on a new track (zooms: the nearest gap on V1)
@@ -683,7 +804,7 @@ export function createFx(ctx) {
       if (kind === 'z') { x.ein = Math.min(x.ein, (hi - x.start) / 2); x.eout = Math.min(x.eout, (hi - x.start) / 2); if (x.steps) { x.steps = x.steps.filter(st => st.t < hi); if (!x.steps.length) delete x.steps; } }
       return x;
     }
-    const n = Math.max(0, ...pool(kind).filter(y => y.id !== x.id).map(y => (y.track | 0) + 1));
+    const n = tracksOf(kind, x.id);
     for (let i = 0; i <= n; i++) {
       if (free(kind, i, sp.start, len, x.id)) { x.track = i; return x; }
     }
@@ -699,16 +820,20 @@ export function createFx(ctx) {
   // clip: in clip time (V1's zooms and speed parts), else timeline time
   function here(len = 3, clip = false) {
     const m = M(), a = clip ? Q.tin : m.toOut(Q.tin), b = clip ? Q.tout : m.toOut(Q.tout), p = clip ? Q.t : m.toOut(Q.t);
+    // (over several clips it can run on past this one's end)
+    if (F.st && !clip) { const s = clamp(p, a, Math.max(a, b - 0.05)); return { start: s, end: Math.min(limit('v'), s + len) }; }
     const d = Math.min(len, Math.max(0.1, b - a)), s = clamp(p, a, Math.max(a, b - d));
     return { start: s, end: Math.min(clip ? Q.dur : m.outDur, s + d) };
   }
   // opt.t: where it was dropped on the timeline; opt.track: on which track (when there's room)
   function add(l, opt = {}) {
     // opt.t is a timeline time
-    if (opt.t != null) { const len = l.end - l.start, s = clamp(clipKind(l) ? M().toClip(opt.t) : opt.t, 0, Math.max(0, limit(kindOf(l)) - len)); l.start = s; l.end = s + len; }
+    if (opt.t != null) { const len = l.end - l.start, lo = lowest(kindOf(l)), s = clamp(clipKind(l) ? M().toClip(opt.t) : opt.t, lo, Math.max(lo, limit(kindOf(l)) - len)); l.start = s; l.end = s + len; }
     if (opt.track != null && kindOf(l) === 'v' && free('v', opt.track, l.start, l.end - l.start, l.id)) l.track = opt.track;
     else if (!place(l)) { noRoom(l); return; }
     F.fx.layers.push(l); F.sel = l.id; F.tool = null;
+    rehome(l);
+    if (!F.fx.layers.includes(l)) { changed(); return; }
     if (nowIn(l) < l.start || nowIn(l) >= l.end) seekOwn(l, l.start + 0.001);
     changed();
   }
@@ -743,10 +868,11 @@ export function createFx(ctx) {
       const ar = i.naturalWidth ? i.naturalHeight / i.naturalWidth : 1;
       add({ id: uid(), type: 'image', ...whole(), name: r.name, file: r.file, url: r.url, ar, w: Math.min(0.4, 0.5 / (ar * aspect())), x: pt ? pt.x : 0.5, y: pt ? pt.y : 0.5 });
     } else if (r.kind === 'audio') {
-      const od = M().outDur, a0 = Math.max(0, Math.min(phT(), od - 0.1));
+      const od = limit('a'), a0 = Math.max(lowest('a'), Math.min(phT(), od - 0.1));
       const s = { id: uid(), path: r.path, name: r.name, dur: r.dur, at: a0, from: 0, to: Math.min(r.dur, Math.max(0.1, od - a0)), vol: 1, mute: false, pts: [] };
       place(s);
       F.fx.sounds.push(s);
+      runsOn(s);
       F.sel = s.id; F.tool = null;
       await ctx.audioChanged();
       changed();
@@ -805,12 +931,15 @@ export function createFx(ctx) {
       delete b.png; delete b.sig;
       F.fx.layers.push(b);
     }
+    if (!clipKind(x)) { runsOn(x); if (F.st && !b.on) runsOn(b); }
     F.sel = b.id;
+    if (F.st && !clipKind(b)) rehome(b);
     changed();
   }
   function duplicate(id) {
     const x = find(id);
     if (!x || isPiece(x)) return;
+    onlyShown(x);
     const b = copy(x); b.id = uid(); delete b.png; delete b.sig;
     const sp = span(x), len = sp.end - sp.start, kind = kindOf(x);
     const s = fitAt(kind, x.track | 0, sp.end, len, null);
@@ -818,6 +947,7 @@ export function createFx(ctx) {
     else { setStart(b, sp.start); b.track = -1; if (!place(b)) { noRoom(b); return; } }
     (kind === 'a' ? F.fx.sounds : F.fx.layers).push(b);
     F.sel = b.id;
+    if (F.st) rehome(b);
     if (kind === 'a') ctx.audioChanged();
     changed();
   }
@@ -840,9 +970,10 @@ export function createFx(ctx) {
     const b = copy(F.clipboard); b.id = uid(); delete b.png; delete b.sig;
     const sp = span(b), len = sp.end - sp.start;
     const kind = kindOf(b);
-    setStart(b, clamp(nowIn(b), 0, Math.max(0, limit(kind) - len)));
+    setStart(b, clamp(nowIn(b), lowest(kind), Math.max(lowest(kind), limit(kind) - len)));
     if (!free(kind, b.track | 0, span(b).start, len, null)) { b.track = -1; if (!place(b)) { noRoom(b); return true; } }
     (kind === 'a' ? F.fx.sounds : F.fx.layers).push(b);
+    if (F.st) runsOn(b);
     F.sel = b.id;
     if (kind === 'a') ctx.audioChanged();
     changed();
@@ -918,14 +1049,19 @@ export function createFx(ctx) {
   const laneRect = () => rulerEl.getBoundingClientRect();
   const vspan = () => Math.max(0.01, F.v.t1 - F.v.t0);
   // timeline time under the pointer, and the clip time there
-  const xToT = (e, r = laneRect()) => clamp(F.v.t0 + (e.clientX - r.left) / r.width * vspan(), 0, M().outDur);
-  const xToC = (e, r) => M().toClip(xToT(e, r));
+  // the timeline's ends (over several clips with a little room, to drag the last one longer)
+  const pad = () => (F.st ? Math.max(0.3, F.st.total * 0.04) : 0);
+  const tl0 = () => (F.st ? -F.st.off - pad() : 0), tl1 = () => (F.st ? F.st.total - F.st.off + pad() : M().outDur);
+  const xToT = (e, r = laneRect()) => clamp(F.v.t0 + (e.clientX - r.left) / r.width * vspan(), tl0(), tl1());
+  const xToC = (e, r) => clamp(M().toClip(xToT(e, r)), 0, Q.dur);
   const pct = t => (t - F.v.t0) / vspan() * 100;
   const wpct = d => d / vspan() * 100;
   function setView(t0, t1, quiet) {
-    const d = M().outDur || 1, sp = clamp(t1 - t0, Math.min(MIN_SPAN, d), d);
-    t0 = clamp(t0, 0, d - sp);
+    const lo = tl0(), d = tl1() - lo || 1, sp = clamp(t1 - t0, Math.min(MIN_SPAN, d), d);
+    t0 = clamp(t0, lo, lo + d - sp);
     F.v = { t0, t1: t0 + sp };
+    F.gv = F.st ? { t0: t0 + F.st.off, t1: t0 + sp + F.st.off } : null;
+    F.fitAll = !!F.st && sp > d - 0.01;
     const z = $('etlzoom');
     if (z && document.activeElement !== z) setRange(z, zoomOf());
     if (!quiet) renderTracks();
@@ -933,16 +1069,17 @@ export function createFx(ctx) {
   // the trim, with a little room either side
   function fitView(quiet) {
     if (!Q.dur) { F.v = { t0: 0, t1: 1 }; return; }
+    if (F.st) { setView(tl0(), tl1(), quiet); return; } // all of them
     const a = M().toOut(Q.tin), b = M().toOut(Q.tout), pad = Math.max(0.3, (b - a) * 0.04);
     setView(a - pad, b + pad, quiet);
   }
   // the zoom slider is 0 (the whole clip) to 100 (MIN_SPAN seconds), evenly spaced in log steps
   function zoomOf() {
-    const d = M().outDur || 1, mn = Math.min(MIN_SPAN, d);
+    const d = tl1() - tl0() || 1, mn = Math.min(MIN_SPAN, d);
     return d - mn < 0.01 ? 0 : clamp(Math.log(d / vspan()) / Math.log(d / mn) * 100, 0, 100);
   }
   function zoomTo(z, anchor, frac) {
-    const d = M().outDur || 1, mn = Math.min(MIN_SPAN, d), sp = d * Math.pow(mn / d, clamp(z, 0, 100) / 100);
+    const d = tl1() - tl0() || 1, mn = Math.min(MIN_SPAN, d), sp = d * Math.pow(mn / d, clamp(z, 0, 100) / 100);
     if (anchor == null) { anchor = phT() >= F.v.t0 && phT() <= F.v.t1 ? phT() : (F.v.t0 + F.v.t1) / 2; frac = (anchor - F.v.t0) / vspan(); }
     setView(anchor - frac * sp, anchor - frac * sp + sp);
   }
@@ -950,9 +1087,10 @@ export function createFx(ctx) {
   function snapT(t, e, skip) {
     if (F.snapOn === !!(e && e.altKey)) return t; // Alt does the opposite of the snap button
     const tol = SNAP / laneRect().width * vspan();
-    const m = M(), cands = [0, m.outDur, phT()];
+    const m = M(), cands = F.st ? [phT()] : [0, m.outDur, phT()];
     if (skip !== 'trim') cands.push(m.toOut(Q.tin), m.toOut(Q.tout));
-    for (const x of [...F.fx.layers, ...F.fx.sounds, ...pieceList()]) if (x.id !== skip) { const sp = span(x); cands.push(toTl(x, sp.start), toTl(x, sp.end)); }
+    if (F.st) for (const v of F.st.list) { if (!v.open) cands.push(v.a + v.d, v.b + v.d); for (const x of v.fx.layers.concat(v.fx.sounds)) if (x.id !== skip) { const sp = shows(x, v); if (sp.end > sp.start) cands.push(sp.start, sp.end); } }
+    for (const x of F.st ? pieceList() : [...F.fx.layers, ...F.fx.sounds, ...pieceList()]) if (x.id !== skip) { const sp = span(x); cands.push(toTl(x, sp.start), toTl(x, sp.end)); }
     let best = null;
     for (const c of cands) if (Math.abs(c - t) < tol && (best === null || Math.abs(c - t) < Math.abs(best - t))) best = c;
     return best ?? t;
@@ -970,14 +1108,19 @@ export function createFx(ctx) {
   }
   function renderTracks() {
     if (!F.on || !Q.dur) { tracksEl.replaceChildren(); return; }
-    const nV = Math.max(1, ...pool('v').map(l => (l.track | 0) + 1)), nA = Math.max(1, ...F.fx.sounds.map(s => (s.track | 0) + 1));
+    syncStitch();
+    const nV = Math.max(1, tracksOf('v')), nA = Math.max(1, tracksOf('a'));
     // empty tracks at the top / bottom go away once nothing is being dragged
     if (!F.drag) { if (F.fx.vtracks.length > nV) F.fx.vtracks.length = nV; if (F.fx.atracks.length > nA) F.fx.atracks.length = nA; }
     const rows = [];
     for (let i = Math.max(nV, F.fx.vtracks.length) - 1; i >= 0; i--) rows.push(trackRow('v', i));
     rows.push(clipRow());
     // rows with no sound at all stay folded away, as in the side panel
-    Q.groups.forEach((g, i) => { if (!g.silent || ctx.silentOpen()) rows.push(soundRow(g, i)); });
+    if (F.st) {
+      const lists = F.st.list.map(v => v.groups.filter(g => !g.silent || (v.open && ctx.silentOpen())));
+      F.st.rows = Math.max(0, ...lists.map(l => l.length));
+      for (let i = 0; i < F.st.rows; i++) rows.push(soundRow(F.st.list.map((v, n) => ({ v, g: lists[n][i] })).filter(q => q.g), i));
+    } else Q.groups.forEach((g, i) => { if (!g.silent || ctx.silentOpen()) rows.push(soundRow([{ v: views()[0], g }], i)); });
     for (let i = 0; i < Math.max(nA, F.fx.atracks.length); i++) rows.push(trackRow('a', i));
     tracksEl.replaceChildren(...rows);
     buildRuler(); renderOverview(); positionPh();
@@ -999,19 +1142,21 @@ export function createFx(ctx) {
     const t = kind === 'v' ? vt(i) : at(i), off = kind === 'v' ? !!t.hidden : !!t.mute;
     const row = h('div', `trow ${kind}`);
     row.dataset.kind = kind; row.dataset.i = i;
-    const hd = head(kind === 'v' ? `V${i + 2}` : `A${Q.groups.length + i + 1}`);
+    const hd = head(kind === 'v' ? `V${i + 2}` : `A${(F.st ? F.st.rows : Q.groups.length) + i + 1}`);
+    // (the track of every clip)
+    const all = (k, list) => { t[k] = !t[k]; if (F.st) JN().others(e => { (e.fx[list][i] = e.fx[list][i] || {})[k] = t[k]; }); changed(); };
     hd.append(kind === 'v'
-      ? offBtn(off, ['eye', 'eyeOff'], ['Hide', 'Show'], () => { t.hidden = !t.hidden; changed(); })
-      : offBtn(off, ['speaker', 'speakerOff'], ['Mute', 'Unmute'], () => { t.mute = !t.mute; changed(); ctx.gainsChanged(); }));
+      ? offBtn(off, ['eye', 'eyeOff'], ['Hide', 'Show'], () => all('hidden', 'vtracks'))
+      : offBtn(off, ['speaker', 'speakerOff'], ['Mute', 'Unmute'], () => { all('mute', 'atracks'); ctx.gainsChanged(); }));
     hd.oncontextmenu = e => {
       e.preventDefault();
       openMenu(e.clientX, e.clientY, [{ text: 'Delete Track', disabled: onTrack(kind, i, null).length > 0, run: () => deleteTrack(kind, i) }]);
     };
     const lane = h('div', 'trk-l');
-    const items = pool(kind).filter(x => (x.track | 0) === i);
+    const items = views().flatMap(v => itemsOf(v, kind).filter(x => (x.track | 0) === i).map(x => ({ x, v })));
     if (kind === 'a' && items.length) { const c = h('canvas', 'trk-wave'); lane.append(c); requestAnimationFrame(() => drawSoundLane(c, items)); }
-    for (const x of items) lane.append(block(x));
-    if (!pool(kind).length) lane.append(h('span', 'trk-empty', kind === 'v' ? 'Text, shapes, pictures and blur go here' : 'Music and sounds you add go here'));
+    for (const { x, v } of items) { const b = block(x, v); if (b) lane.append(b); }
+    if (!tracksOf(kind)) lane.append(h('span', 'trk-empty', kind === 'v' ? 'Text, shapes, pictures and blur go here' : 'Music and sounds you add go here'));
     row.append(hd, lane);
     return row;
   }
@@ -1020,20 +1165,31 @@ export function createFx(ctx) {
     if (items.some(x => (x.track | 0) === i)) return;
     if (i < list.length) list.splice(i, 1);
     for (const x of items) if ((x.track | 0) > i) x.track = (x.track | 0) - 1;
+    if (F.st) JN().others(e => { e.fx[kind === 'v' ? 'vtracks' : 'atracks'].splice(i, 1); for (const x of itemsOf(e, kind)) if ((x.track | 0) > i) x.track = (x.track | 0) - 1; });
     changed();
   }
-  function block(x) {
+  // v: the clip it belongs to. A part past that clip's ends isn't there (null when nothing's left of it).
+  function block(x, v = openView()) {
     const sound = isSound(x), sp = span(x), type = sound ? 'sound' : x.type;
-    const a = toTl(x, sp.start), z = toTl(x, sp.end), tw = Math.max(1e-6, z - a);
+    const toHere = t => v.d + (clipKind(x) ? v.m.toOut(t) : t);
+    const s0 = toHere(sp.start), z0 = toHere(sp.end), sh = shows(x, v);
+    const keep = F.st && clipKind(x), a = keep ? s0 : sh.start, z = keep ? z0 : sh.end, tw = Math.max(1e-6, z - a);
+    if (z <= a || (keep && (z <= v.a + v.d || a >= v.b + v.d))) return null;
+    const offOf = sound ? x.mute || (v.fx.atracks[x.track | 0] || {}).mute : x.hidden || (!onV1(x) && (v.fx.vtracks[x.track | 0] || {}).hidden);
     // where a time of the item falls inside its block (0..1)
-    const at01 = t => (toTl(x, t) - a) / tw;
-    const b = h('div', 'trk-b' + (type === 'zoom' ? ' zb' : type === 'speed' ? ' spb' : '') + (F.sel === x.id ? ' sel' : '') + ((sound ? aMuted(x) : vHidden(x)) ? ' off' : ''));
+    const at01 = t => (toHere(t) - a) / tw;
+    const b = h('div', 'trk-b' + (type === 'zoom' ? ' zb' : type === 'speed' ? ' spb' : '') + (F.sel === x.id ? ' sel' : '') + (offOf ? ' off' : ''));
     b.style.left = pct(a) + '%'; b.style.width = Math.max(0.2, wpct(z - a)) + '%';
     b.style.setProperty('--c', COLORS[type]);
     b.dataset.id = x.id;
+    if (F.st) {
+      b.dataset.v = F.st.list.indexOf(v);
+      // V1's zooms and speed parts end where their clip does
+      if (keep) { const l = Math.max(0, (v.a + v.d - a) / tw), r = Math.max(0, (z - v.b - v.d) / tw); if (l || r) b.style.clipPath = `inset(0 ${r * 100}% 0 ${l * 100}%)`; }
+    }
     b.title = type === 'speed'
       ? `Speed ${x.rate}×`
-      : `${NAMES[type]}: ${labelOf(x)} (${fmt(a)} to ${fmt(z)})`;
+      : `${NAMES[type]}: ${labelOf(x)} (${fmt(inAll(a))} to ${fmt(inAll(z))})`;
     b.append(h('span', 'trk-label', labelOf(x)), edgeGrip('s'), edgeGrip('e'));
     if (type === 'zoom') {
       const a = h('div', 'trk-ease in'), z = h('div', 'trk-ease out');
@@ -1048,7 +1204,7 @@ export function createFx(ctx) {
         b.append(dm);
       });
     }
-    if (sound) for (const [i, [dt, v]] of (x.pts || []).entries()) b.append(pointEl(i, (dt / (sp.end - sp.start)) * 100, v, `${Math.round(v * 100)}%`));
+    if (sound) for (const [i, [dt, vol]] of (x.pts || []).entries()) { const k = (dt + s0 - a) / tw; if (k >= 0 && k <= 1) b.append(pointEl(i, k * 100, vol, `${Math.round(vol * 100)}%`)); }
     return b;
   }
   function pointEl(i, left, v, title) {
@@ -1057,12 +1213,15 @@ export function createFx(ctx) {
     d.title = title + ' (right-click to remove)';
     return d;
   }
+  // a time of the timeline as it's shown: counted from the start of the whole video
+  const inAll = t => (F.st ? t + F.st.off : t);
   function edgeGrip(k) { const g = h('div', 'trk-eg ' + k); g.dataset.g = k; return g; }
   // the clip's own block: where it's trimmed (its edges move the trim), the rest of the clip dimmed
-  function clipBlock(cls) {
-    const b = h('div', 'trk-b cb ' + cls + (F.sel === 'clip' ? ' sel' : ''));
+  function clipBlock(cls, v = openView()) {
+    const b = h('div', 'trk-b cb ' + cls + (F.sel === 'clip' && v.open ? ' sel' : ''));
     b.dataset.id = 'clip';
-    const a = M().toOut(Q.tin), z = M().toOut(Q.tout);
+    if (F.st) b.dataset.v = F.st.list.indexOf(v);
+    const a = F.st ? v.a + v.d : M().toOut(Q.tin), z = F.st ? v.b + v.d : M().toOut(Q.tout);
     b.style.left = pct(a) + '%'; b.style.width = wpct(z - a) + '%';
     b.append(edgeGrip('ts'), edgeGrip('te'));
     return b;
@@ -1080,55 +1239,83 @@ export function createFx(ctx) {
     const lane = h('div', 'trk-l');
     const c = h('canvas', 'trk-thumbs');
     lane.append(c);
-    shades(lane);
-    const b = clipBlock('vb');
-    b.append(h('span', 'trk-label', ctx.title()));
-    lane.append(b);
-    for (const z of pool('z')) lane.append(block(z));
-    for (const p of pool('sp')) lane.append(block(p));
+    if (!F.st) shades(lane);
+    for (const v of views()) {
+      const b = clipBlock('vb', v);
+      b.append(h('span', 'trk-label', v.open ? ctx.title() : clipTitle(v.x.clip)));
+      const d = F.drag;
+      if (d && d.order && d.moved && d.x === v.x) {
+        // the one being dragged is under the pointer, and its gap where it will go
+        b.classList.add('drag');
+        b.style.transform = `translateX(${(d.left - v.at) / vspan() * laneRect().width}px)`;
+        const pic = knownThumb(v.x.clip); if (pic && pic.url) b.style.backgroundImage = `url("${pic.url}")`;
+      }
+      lane.append(b);
+      for (const l of v.fx.layers) if (onV1(l)) { const z = block(l, v); if (z) lane.append(z); }
+    }
+    if (F.markAt != null) { const g = h('div', 'trk-drop', 'Drop to combine'); lane.append(g); g.style.left = `clamp(0px, calc(${pct(F.markAt)}% - 55px), calc(100% - 110px))`; }
     requestAnimationFrame(() => drawThumbs(c));
-    row.append(head('V1', 'Clip'), lane);
+    row.append(head('V1', F.st ? `${F.st.list.length} clips` : 'Clip'), lane);
     return row;
   }
-  function soundRow(g, i) {
-    const cut = cutOf(g.key);
+  // parts: [{ v, g }], a row of each clip (one when it's a single clip). The row is the open clip's, when it has one.
+  function soundRow(parts, i) {
+    const own = parts.find(q => q.v.open), g = own ? own.g : parts[0].g, cut = own ? cutOf(g.key) : null;
     const row = h('div', 'trow c' + (g.mute ? ' muted' : '') + (cut ? ' cut' : '') + (cut && cut.free ? ' free' : ''));
-    row.dataset.kind = 'c'; row.dataset.key = g.key;
+    row.dataset.kind = 'c'; if (own) row.dataset.key = g.key;
     const hd = head(`A${i + 1}`, g.name);
     if (cut && cut.free) { const u = h('span', 'trk-unl'); u.append(icoSpan('unlink')); u.title = 'Unlinked from video'; hd.querySelector('.trk-name').after(u); }
-    hd.append(offBtn(g.mute, ['speaker', 'speakerOff'], ['Mute', 'Unmute'], () => ctx.toggleRow(g.key)));
+    hd.append(offBtn(g.mute, ['speaker', 'speakerOff'], ['Mute', 'Unmute'], () => {
+      // (the row of every clip)
+      if (F.st) JN().muteRows(parts.filter(q => !q.v.open).map(q => [q.v.x, q.g.key]), !g.mute);
+      if (own) ctx.toggleRow(g.key); else changed();
+    }));
     const lane = h('div', 'trk-l');
     const c = h('canvas', 'trk-wave');
     lane.append(c);
-    shades(lane);
-    if (cut) for (const p of cut.pieces) lane.append(pieceBlock(p, g, cut));
-    else {
-      const b = clipBlock('ab');
-      b.classList.toggle('sel', F.sel === 'clip' || F.sel === 'row:' + g.key);
-      b.title = g.name;
-      lane.append(b);
+    if (!F.st) shades(lane);
+    for (const { v, g } of parts) {
+      const cut = v.fx.cuts[g.key];
+      if (cut) for (const p of cut.pieces) { const b = pieceBlock(p, g, cut, v); if (b) lane.append(b); }
+      else {
+        const b = clipBlock('ab', v);
+        b.classList.toggle('sel', !!v.open && (F.sel === 'clip' || F.sel === 'row:' + g.key));
+        b.classList.toggle('off', !!F.st && g.mute);
+        b.title = g.name;
+        lane.append(b);
+      }
+      (v.fx.vpts[g.key] || []).forEach(([pt, vol], j) => {
+        const o = v.m.toOut(pt);
+        if (F.st && (o < v.a || o > v.b)) return;
+        const d = pointEl(j, pct(o + v.d), vol, `${Math.round(vol * 100)}% at ${fmt(pt)}`);
+        if (F.st) d.dataset.v = F.st.list.indexOf(v);
+        lane.append(d);
+      });
+      if (!F.peaks.has(peakKey(v, g))) loadClipPeaks(v, g);
     }
-    (F.fx.vpts[g.key] || []).forEach(([pt, v], j) => { const d = pointEl(j, pct(M().toOut(pt)), v, `${Math.round(v * 100)}% at ${fmt(pt)}`); lane.append(d); });
-    requestAnimationFrame(() => drawClipLane(c, g));
-    if (!F.peaks.has('c:' + g.key)) loadClipPeaks(g);
+    requestAnimationFrame(() => drawClipLane(c, parts));
     row.append(hd, lane);
     return row;
   }
-  function pieceBlock(p, g, c) {
-    const sp = span(p), a = M().toOut(sp.start), z = M().toOut(sp.end);
+  function pieceBlock(p, g, c, v) {
+    const sp = span(p), x0 = F.st ? v.a : 0, x1 = F.st ? v.b : Infinity;
+    const a = v.d + Math.max(x0, v.m.toOut(sp.start)), z = v.d + Math.min(x1, v.m.toOut(sp.end));
+    if (z <= a) return null;
     const b = h('div', 'trk-b pc' + (c.free ? ' free' : '') + (F.sel === p.id ? ' sel' : '') + (p.mute ? ' off' : ''));
     b.dataset.id = p.id;
+    if (F.st) b.dataset.v = F.st.list.indexOf(v);
     b.style.left = pct(a) + '%'; b.style.width = Math.max(0.2, wpct(z - a)) + '%';
-    b.title = `${g.name} (${fmt(a)} to ${fmt(z)})`;
+    b.title = `${g.name} (${fmt(inAll(a))} to ${fmt(inAll(z))})`;
     b.append(edgeGrip('s'), edgeGrip('e'));
     return b;
   }
-  async function loadClipPeaks(g) {
-    const k = 'c:' + g.key;
-    if (F.peaks.has(k)) return;
-    F.peaks.set(k, null);
-    const r = await T.qtWave(Q.clip.path, Q.dur, 2000, g.idx);
-    if (r.ok && r.peaks) { F.peaks.set(k, r.peaks); renderTracks(); }
+  const peakKey = (v, g) => `c:${v.path}|${g.key}`;
+  async function loadClipPeaks(v, g) {
+    const k = peakKey(v, g), peaks = F.peaks;
+    if (peaks.has(k) || !v.dur) return;
+    peaks.set(k, null);
+    const r = await T.qtWave(v.path, v.dur, 2000, g.idx);
+    if (r.ok && r.peaks) { peaks.set(k, r.peaks); if (peaks === F.peaks) { if (F.drag) queueTracks(); else renderTracks(); } }
   }
   // waveform bars for the view's times; at(t) gives [peaks, index] or null
   function waveBars(g, w, hh, dpr, valueAt) {
@@ -1154,102 +1341,135 @@ export function createFx(ctx) {
     g.stroke();
   }
   function sizeCanvas(c) { const w = c.clientWidth, hh = c.clientHeight, dpr = devicePixelRatio || 1; c.width = Math.max(1, Math.round(w * dpr)); c.height = Math.max(1, Math.round(hh * dpr)); return { w, hh, dpr, g: c.getContext('2d') }; }
-  function drawClipLane(c, g) {
+  function drawClipLane(c, parts) {
     if (!c.isConnected) return;
-    const { w, hh, dpr, g: x } = sizeCanvas(c), pk = F.peaks.get('c:' + g.key), cut = cutOf(g.key);
+    const { w, hh, dpr, g: x } = sizeCanvas(c);
     x.fillStyle = 'rgba(181,182,188,.5)';
-    // a cut row: each piece shows its own part of the sound where it sits now
-    const pieceAt = t => cut.pieces.find(p => t >= p.at && t < p.at + (p.to - p.from));
     // the bars are on the timeline; the sound is the clip's (a muted speed part shows none)
-    const m = M();
     waveBars(x, w, hh, dpr, o => {
-      const t = m.toClip(o);
+      const q = parts.find(({ v }) => o >= v.a + v.d && o < v.b + v.d);
+      if (!q) return null;
+      const { v, g } = q, m = v.m, t = m.toClip(o - v.d), pk = F.peaks.get(peakKey(v, g)), cut = v.fx.cuts[g.key];
       if (!m.identity && m.muteAt(t)) return null;
-      if (!cut) return peakAt(pk, t, Q.dur);
-      const p = pieceAt(t);
-      return p ? peakAt(pk, p.from + t - p.at, Q.dur) : null;
+      if (!cut) return peakAt(pk, t, v.dur);
+      // a cut row: each piece shows its own part of the sound where it sits now
+      const p = cut.pieces.find(y => t >= y.at && t < y.at + (y.to - y.from));
+      return p ? peakAt(pk, p.from + t - p.at, v.dur) : null;
     });
-    const pts = F.fx.vpts[g.key] || [];
-    curveLine(x, w, hh, dpr, m.toOut(Q.tin), m.toOut(Q.tout), o => curveAt(pts, m.toClip(o)));
+    for (const { v, g } of parts) {
+      const pts = v.fx.vpts[g.key] || [], a = F.st ? v.a : M().toOut(Q.tin), b = F.st ? v.b : M().toOut(Q.tout);
+      curveLine(x, w, hh, dpr, a + v.d, b + v.d, o => curveAt(pts, v.m.toClip(o - v.d)));
+    }
   }
   function drawSoundLane(c, items) {
     if (!c.isConnected) return;
     const { w, hh, dpr, g } = sizeCanvas(c);
-    for (const s of items) {
+    for (const { x: s, v } of items) {
       const k = 'f:' + s.path;
       if (!F.peaks.has(k)) {
         F.peaks.set(k, null);
         T.fxWave(s.path, s.dur, 3000).then(r => { if (r.ok && r.peaks) { F.peaks.set(k, r.peaks); renderTracks(); } });
         continue;
       }
-      const pk = F.peaks.get(k), end = s.at + (s.to - s.from);
+      const pk = F.peaks.get(k), at = s.at + v.d, { start, end } = shows(s, v);
+      if (end <= start) continue;
       g.fillStyle = 'rgba(255,255,255,.45)';
-      waveBars(g, w, hh, dpr, t => (t >= s.at && t <= end ? peakAt(pk, s.from + t - s.at, s.dur) : null));
-      curveLine(g, w, hh, dpr, s.at, end, t => curveAt(s.pts, t - s.at));
+      waveBars(g, w, hh, dpr, t => (t >= start && t <= end ? peakAt(pk, s.from + t - at, s.dur) : null));
+      curveLine(g, w, hh, dpr, start, end, t => curveAt(s.pts, t - at));
     }
   }
   // V1's pictures. They sit on a fixed time grid (tile k shows the frame at the middle of its stretch), so
-  // they stay put while the view scrolls. Decoded frames are kept (newest TH_MAX); a tile whose frame
+  // they stay put while the view scrolls. Decoded frames are kept (the newest TH_MAX of a clip); a tile whose frame
   // isn't decoded yet borrows the nearest kept one. The grid's step snaps to quarter-octave zoom levels
   // (rounded down, so tiles overlap a little and never leave gaps), so small zoom changes reuse frames.
-  const TH_MAX = 400;
-  const TH = { key: '', frames: new Map(), none: new Set(), want: [], fw: 0, fh: 0, busy: false }; // none: no picture there
-  function resetThumbs() { TH.key = ''; TH.frames.clear(); TH.none.clear(); TH.want = []; clearTimeout(F.thumbTimer); }
-  function thumbGrid(w, hh) {
-    const p = Q.player;
+  // Of several clips each has its own grid from its own start, and those that aren't open show the library's picture
+  // until theirs are decoded.
+  const TH_MAX = 400, TH_OPEN = 3; // TH_OPEN: files kept open for their pictures
+  const TH = { fh: 0, clips: new Map(), none: new Set(), want: [], from: new Map(), busy: false, run: 0 }; // none: no picture there
+  const framesOf = p => { let f = TH.clips.get(p); if (!f) TH.clips.set(p, f = new Map()); return f; };
+  function resetThumbs() {
+    TH.fh = 0; TH.run++; TH.clips.clear(); TH.none.clear(); TH.want = []; clearTimeout(F.thumbTimer);
+    for (const s of TH.from.values()) s.then(x => x && x.close());
+    TH.from.clear();
+  }
+  function thumbGrid(v, w, hh) {
+    const p = v.open ? Q.player : JN().meta(v.path);
     if (!p || !p.width || !p.height) return null;
     const tw = hh * p.width / p.height, pps = w / vspan();
     const lvl = Math.floor(Math.log2(tw / pps) * 4), td = Math.pow(2, lvl / 4);
     return { tw, pps, td, lvl };
   }
-  function nearestThumb(t, td) {
+  function nearestThumb(frames, t, td) {
     let best = null, bd = td * 3;
-    for (const f of TH.frames.values()) { const d = Math.abs(f.t - t); if (d < bd) { bd = d; best = f; } }
+    for (const f of frames.values()) { const d = Math.abs(f.t - t); if (d < bd) { bd = d; best = f; } }
     return best;
   }
   function drawThumbs(c) {
     if (!c.isConnected || !Q.clip) return;
     const { w, hh, dpr, g } = sizeCanvas(c);
     if (w < 2 || hh < 2) return;
-    const G = thumbGrid(w, hh);
-    if (!G) return;
-    const fw = Math.ceil(G.tw * dpr), fh = Math.round(hh * dpr), key = Q.clip.path + '|' + fw + 'x' + fh;
-    if (TH.key !== key) { resetThumbs(); TH.key = key; TH.fw = fw; TH.fh = fh; }
-    // tiles sit on the timeline's grid; each shows the clip's frame there (kept by clip time, so a
-    // change of speed reuses the frames already decoded)
-    const m = M(), k0 = Math.max(0, Math.floor(F.v.t0 / G.td)), k1 = Math.min(Math.ceil(m.outDur / G.td) - 1, Math.ceil(F.v.t1 / G.td));
-    const want = [];
-    for (let k = k0; k <= k1; k++) {
-      const t = Math.min(Q.dur - 0.05, m.toClip((k + 0.5) * G.td)), id = G.lvl + ':' + Math.round(t * 50);
-      let f = TH.frames.get(id);
-      if (!f) { if (!TH.none.has(id)) want.push({ id, t }); f = nearestThumb(t, G.td); }
-      if (f) g.drawImage(f.img, Math.round((k * G.td - F.v.t0) * G.pps * dpr), 0, fw, fh);
+    const fh = Math.round(hh * dpr), want = [], mid = (F.v.t0 + F.v.t1) / 2;
+    if (TH.fh !== fh) { resetThumbs(); TH.fh = fh; }
+    for (const v of views()) {
+      const lo = Math.max(F.v.t0, v.a + v.d), hi = Math.min(F.v.t1, v.b + v.d);
+      if (hi <= lo) continue;
+      const X = t => (t - F.v.t0) / vspan() * w * dpr, G = thumbGrid(v, w, hh), frames = framesOf(v.path);
+      g.save();
+      if (F.st) { g.beginPath(); g.rect(X(lo), 0, X(hi) - X(lo), fh); g.clip(); }
+      const spare = v.open ? null : knownThumb(v.x.clip), pic = spare && spare.url ? imageFor(spare.url) : null;
+      if (pic && !pic.complete) pic.ready.then(redrawThumbs);
+      if (!G) { if (pic && pic.naturalWidth) for (let x = X(v.a + v.d), pw = fh * pic.naturalWidth / pic.naturalHeight; x < X(hi); x += pw) g.drawImage(pic, x, 0, pw, fh); g.restore(); continue; }
+      // tiles sit on the timeline's grid; each shows the clip's frame there (kept by clip time, so a
+      // change of speed reuses the frames already decoded)
+      const fw = Math.ceil(G.tw * dpr), k0 = Math.max(0, Math.floor((lo - v.d) / G.td)), k1 = Math.min(Math.ceil(v.m.outDur / G.td) - 1, Math.ceil((hi - v.d) / G.td));
+      for (let k = k0; k <= k1; k++) {
+        const t = Math.min(v.dur - 0.05, v.m.toClip((k + 0.5) * G.td)), id = G.lvl + ':' + Math.round(t * 50);
+        let f = frames.get(id);
+        if (!f) { if (!TH.none.has(v.path + id)) want.push({ path: v.path, open: v.open, id, t, fw, far: Math.abs((k + 0.5) * G.td + v.d - mid) }); f = nearestThumb(frames, t, G.td); }
+        const img = f ? f.img : pic && pic.naturalWidth ? pic : null;
+        if (img) g.drawImage(img, Math.round((k * G.td + v.d - F.v.t0) * G.pps * dpr), 0, fw, fh);
+      }
+      g.restore();
     }
     // the middle of the view first
-    const mid = m.toClip((F.v.t0 + F.v.t1) / 2);
-    TH.want = want.sort((a, b) => Math.abs(a.t - mid) - Math.abs(b.t - mid));
+    TH.want = want.sort((a, b) => a.far - b.far);
     if (want.length && !TH.busy) { clearTimeout(F.thumbTimer); F.thumbTimer = setTimeout(decodeThumbs, 120); }
   }
   const redrawThumbs = () => { const c = tracksEl.querySelector('.trk-thumbs'); if (c) drawThumbs(c); };
+  // where a clip's frames come from: the player when it's open, else its file (null: it can't be decoded)
+  async function thumbSource(path) {
+    if (Q.clip && Q.clip.path === path) return Q.player && !Q.player.closed ? Q.player : undefined; // undefined: not now
+    let s = TH.from.get(path);
+    if (s) TH.from.delete(path); else s = frameSource(path).catch(() => null);
+    TH.from.set(path, s); // (the newest last)
+    while (TH.from.size > TH_OPEN) { const [k, old] = TH.from.entries().next().value; TH.from.delete(k); old.then(x => x && x.close()); }
+    return s;
+  }
   // a few frames at a time, re-reading what's wanted between batches (the view may have moved)
   async function decodeThumbs() {
-    const p = Q.player;
-    if (TH.busy || !F.on || !p || p.closed || !p.thumbnails) return;
+    if (TH.busy || !F.on) return;
     TH.busy = true;
     try {
-      while (TH.want.length && F.on && Q.player === p && !p.closed) {
-        const key = TH.key, batch = TH.want.splice(0, 6).filter(x => !TH.frames.has(x.id));
-        if (!batch.length) continue;
-        await p.thumbnails(batch.map(x => x.t), (i, sm) => {
-          if (TH.key !== key) return;
-          const cv = document.createElement('canvas'); cv.width = TH.fw; cv.height = TH.fh;
-          sm.draw(cv.getContext('2d'), 0, 0, cv.width, cv.height);
-          TH.frames.set(batch[i].id, { t: batch[i].t, img: cv });
-          if (TH.frames.size > TH_MAX) TH.frames.delete(TH.frames.keys().next().value);
-        });
-        if (TH.key !== key) continue;
+      while (TH.want.length && F.on) {
+        const run = TH.run, path = TH.want[0].path, frames = framesOf(path);
+        const batch = TH.want.filter(x => x.path === path).slice(0, 6);
+        TH.want = TH.want.filter(x => !batch.includes(x));
+        const src = await thumbSource(path);
+        if (run !== TH.run) continue;
+        if (src === undefined) break; // (it's drawn again once the clip is open)
+        if (src) {
+          await src.thumbnails(batch.map(x => x.t), (i, sm) => {
+            if (TH.run !== run) return;
+            const cv = document.createElement('canvas'); cv.width = batch[i].fw; cv.height = TH.fh;
+            sm.draw(cv.getContext('2d'), 0, 0, cv.width, cv.height);
+            frames.set(batch[i].id, { t: batch[i].t, img: cv });
+            if (frames.size > TH_MAX) frames.delete(frames.keys().next().value);
+          });
+          if (src.closed) { if (Q.player === src) break; continue; }
+        }
+        if (TH.run !== run) continue;
         // a time with no picture isn't asked for again (the plain player makes none at all: asking forever froze the app)
-        for (const x of batch) if (!TH.frames.has(x.id)) TH.none.add(x.id);
+        for (const x of batch) if (!frames.has(x.id)) TH.none.add(path + x.id);
         redrawThumbs();
       }
     } catch (e) { /* the clip closed while decoding */ }
@@ -1264,23 +1484,24 @@ export function createFx(ctx) {
     const pps = w / vspan();
     const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600];
     const major = steps.find(s => s * pps >= 80) || 3600, minor = major / 5;
-    for (let i = Math.ceil(F.v.t0 / minor - 1e-6); i * minor <= F.v.t1 + 1e-6; i++) {
-      const t = i * minor, isMajor = i % 5 === 0;
+    const off = F.st ? F.st.off : 0; // (counted from the start of the whole video)
+    for (let i = Math.max(0, Math.ceil((F.v.t0 + off) / minor - 1e-6)); i * minor <= F.v.t1 + off + 1e-6; i++) {
+      const g = i * minor, t = g - off, isMajor = i % 5 === 0;
       const d = h('div', 'tick' + (isMajor ? ' major' : ''));
       d.style.left = pct(t) + '%';
       rulerEl.append(d);
       if (isMajor && pct(t) < 97) {
-        const l = h('div', 'tlabel', major < 1 ? fmt(t) : t < 60 ? Math.round(t) + 's' : `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')}`);
+        const l = h('div', 'tlabel', major < 1 ? fmt(g) : g < 60 ? Math.round(g) + 's' : `${Math.floor(g / 60)}:${String(Math.round(g % 60)).padStart(2, '0')}`);
         l.style.left = pct(t) + '%';
         rulerEl.append(l);
       }
     }
   }
   function renderOverview() {
-    const m = M(), d = m.outDur || 1, p = t => t / d * 100;
+    const m = M(), lo = tl0(), d = tl1() - lo || 1, p = t => (t - lo) / d * 100;
     const tr = ovEl.querySelector('.etl-ovtrim'), win = ovEl.querySelector('.etl-ovwin');
-    tr.style.left = p(m.toOut(Q.tin)) + '%'; tr.style.width = p(m.toOut(Q.tout) - m.toOut(Q.tin)) + '%';
-    win.style.left = p(F.v.t0) + '%'; win.style.width = p(vspan()) + '%';
+    tr.style.left = p(m.toOut(Q.tin)) + '%'; tr.style.width = (m.toOut(Q.tout) - m.toOut(Q.tin)) / d * 100 + '%';
+    win.style.left = p(F.v.t0) + '%'; win.style.width = vspan() / d * 100 + '%';
     ovEl.classList.toggle('all', vspan() >= d - 0.01);
   }
   function positionPh() {
@@ -1289,7 +1510,7 @@ export function createFx(ctx) {
     phEl.style.top = rulerEl.offsetTop + 'px';
     phEl.hidden = f < -0.001 || f > 1.001;
     phEl.style.left = (r.left - box.left + r.width * f) + 'px';
-    ovEl.querySelector('.etl-ovph').style.left = (o / (M().outDur || 1) * 100) + '%';
+    ovEl.querySelector('.etl-ovph').style.left = ((o - tl0()) / (tl1() - tl0() || 1) * 100) + '%';
   }
   // playing past the edge of the view turns the page
   function follow(t) {
@@ -1302,7 +1523,7 @@ export function createFx(ctx) {
     if (e.button !== 0 || !Q.dur) return;
     e.preventDefault();
     ovEl.setPointerCapture(e.pointerId);
-    const r = ovEl.getBoundingClientRect(), tAt = ev => (ev.clientX - r.left) / r.width * M().outDur;
+    const r = ovEl.getBoundingClientRect(), tAt = ev => tl0() + (ev.clientX - r.left) / r.width * (tl1() - tl0());
     let grab = tAt(e) - F.v.t0;
     if (!e.target.closest('.etl-ovwin')) { grab = vspan() / 2; setView(tAt(e) - grab, tAt(e) - grab + vspan()); }
     const move = ev => setView(tAt(ev) - grab, tAt(ev) - grab + vspan());
@@ -1316,11 +1537,11 @@ export function createFx(ctx) {
     const was = Q.playing;
     ctx.pause();
     rulerEl.setPointerCapture(e.pointerId);
-    ctx.seekTo(xToC(e));
-    const move = ev => ctx.seekTo(xToC(ev));
+    seekAt(xToT(e));
+    const move = ev => seekAt(xToT(ev));
     rulerEl.addEventListener('pointermove', move);
     // playing goes on from where it was let go
-    rulerEl.addEventListener('pointerup', () => { rulerEl.removeEventListener('pointermove', move); if (was) ctx.play(); }, { once: true });
+    rulerEl.addEventListener('pointerup', () => { rulerEl.removeEventListener('pointermove', move); if (was) arrived().then(() => ctx.play()); }, { once: true });
   });
   // Ctrl+wheel zooms around the mouse, Shift+wheel (or a sideways scroll) scrolls
   const etl = $('qtetl');
@@ -1345,17 +1566,44 @@ export function createFx(ctx) {
 
   // pointer on the tracks: select and move blocks (in time, to another track), their edges, zoom
   // transitions, volume points; V1's / A1's edges move the trim; anywhere else moves the playhead
-  tracksEl.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || !Q.dur || Q.exporting) return;
+  tracksEl.addEventListener('pointerdown', e => press(e));
+  const clipOf = el => { const b = el.closest('[data-v]'); return b && F.st ? F.st.list[+b.dataset.v] : null; };
+  // something of a clip that isn't open: that clip opens where the pointer is, then the press goes on as if it had been
+  async function foreign(e, v) {
+    const at = { button: 0, clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, pointerId: e.pointerId, again: true, preventDefault() { /* it was */ } };
+    let last = null, up = false;
+    const move = ev => { last = ev; }, end = () => { up = true; };
+    window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', end, true); window.addEventListener('pointercancel', end, true);
+    seekAt(clamp(xToT(e), v.a + v.d, v.b + v.d - 0.001));
+    await arrived();
+    window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', end, true); window.removeEventListener('pointercancel', end, true);
+    const el = document.elementFromPoint(at.clientX, at.clientY), now = el && tracksEl.contains(el) && clipOf(el);
+    if (!F.on || !now || now.x !== v.x) return;
+    if (e.type === 'contextmenu') { menuAt({ ...at, target: el }); return; }
+    press({ ...at, target: el });
+    if (last && F.drag) dragMoved(last);
+    if (up) endTracks();
+  }
+  function press(e) {
+    if (e.button !== 0 || !Q.dur || Q.exporting || (F.moving && !e.again)) return;
     const row = e.target.closest('.trow');
     if (!row || e.target.closest('.trk-h')) return;
     e.preventDefault();
     const b = e.target.closest('.trk-b'), g = e.target.dataset && e.target.dataset.g;
     const ptEl = e.target.dataset && e.target.dataset.pt !== undefined ? e.target : null;
-    const was = Q.playing; // clicking or dragging on the timeline while playing: it plays on afterwards
+    const was = Q.playing, v = clipOf(e.target); // clicking or dragging on the timeline while playing: it plays on afterwards
     F.resumeAfter = was && F.mode !== 'razor';
     ctx.pause();
-    tracksEl.setPointerCapture(e.pointerId);
+    try { tracksEl.setPointerCapture(e.pointerId); } catch (err) { /* let go already */ }
+    const video = F.st && row.dataset.kind === 'clip' && b && b.dataset.id === 'clip';
+    // V1 of several clips: drag one to another place, or click to look at it. The razor cuts it in two there.
+    if (video && F.mode === 'razor') { cutClip(v, snapT(xToT(e), e, null)); return; }
+    if (video && !g) {
+      if (v.open) { if (F.sel !== 'clip') select('clip', true); seekAt(xToT(e)); }
+      F.drag = { tl: true, order: true, x: v.x, open: v.open, x0: e.clientX, g0: inAll(xToT(e)), left0: v.at, left: v.at, moved: false };
+      return;
+    }
+    if (v && !v.open) { foreign(e, v); return; }
     const x = b && b.dataset.id !== 'clip' ? find(b.dataset.id) : null;
     if (F.mode === 'razor') { razorAt(e, row, x); if (was) ctx.play(); return; }
     // a zoom step's diamond: edit that step (the playhead goes to where it has zoomed in), drag to move it
@@ -1373,12 +1621,12 @@ export function createFx(ctx) {
       const onClip = b && b.dataset.id === 'clip';
       const want = onClip ? (row.dataset.kind === 'c' ? 'row:' + row.dataset.key : 'clip') : null;
       if ((F.sel || null) !== want) select(want, true);
-      ctx.seekTo(xToC(e)); F.drag = { tl: true, seek: true };
+      seekAt(xToT(e)); F.drag = { tl: true, seek: true };
       return;
     }
     if (F.sel !== x.id) select(x.id, true);
     // a linked piece stays in step with the video: dragging it moves the playhead (its ends still trim it)
-    if (isPiece(x) && !g && !cutOf(x.ckey).free) { ctx.seekTo(xToC(e)); F.drag = { tl: true, seek: true }; return; }
+    if (isPiece(x) && !g && !cutOf(x.ckey).free) { seekAt(xToT(e)); F.drag = { tl: true, seek: true }; return; }
     if (ptEl && isSound(x)) { F.drag = { tl: true, spt: true, x, i: +ptEl.dataset.pt }; return; }
     // a speed part changes the time it sits on: its drags work out where it goes from the timeline
     // without it (where the pointer is stays where its edge is)
@@ -1388,7 +1636,26 @@ export function createFx(ctx) {
       return;
     }
     F.drag = { tl: true, g: g || 'move', t0: clipKind(x) ? xToC(e) : xToT(e), orig: copy(x), x, moved: false, kind: kindOf(x) };
-  });
+  }
+  // a clip of several cut in two at t (timeline time)
+  function cutClip(v, t) {
+    const o = clamp(t - v.d, v.a, v.b);
+    if (!JN().split(v.x, v.m.toClip(o))) ctx.status("It's too close to the end to cut there.", null, 4000);
+  }
+  // dragging a clip along V1: the others make room, and it goes where its gap is
+  function orderMove(e, d) {
+    if (!d.moved) { if (Math.abs(e.clientX - d.x0) < 5) return; d.moved = true; }
+    const r = laneRect(), by = e.clientX > r.right - 24 ? 0.02 : e.clientX < r.left + 24 ? -0.02 : 0;
+    if (by) panBy(by * vspan());
+    d.left = d.left0 + inAll(F.v.t0 + (e.clientX - r.left) / r.width * vspan()) - d.g0;
+    let at = 0, k = 0;
+    const others = F.st.list.filter(v => v.x !== d.x);
+    for (const v of others) { if (d.left <= at + v.len / 2) break; at += v.len; k++; }
+    F.order = others.map(v => v.x); F.order.splice(k, 0, d.x);
+    queueTracks();
+  }
+  // the playhead a step on or back, over the edges of the clips too (d: seconds of the video; false for a single clip)
+  function nudge(d) { if (!F.st || !F.on) return false; seekAt(phT() + d); return true; }
   // the razor: added blocks split where clicked; the clip's sound rows are cut (Shift: every sound
   // row, and every block there); the video itself can't be cut yet
   function razorAt(e, row, x) {
@@ -1411,23 +1678,25 @@ export function createFx(ctx) {
     // the pointer was captured on press, so the event comes from the timeline itself: use what's under it
     const el = document.elementFromPoint(e.clientX, e.clientY) || e.target;
     const row = el.closest('.trow'), b = el.closest('.trk-b');
-    if (!row || !b || el.dataset.pt !== undefined) return;
+    if (!row || !b || el.dataset.pt !== undefined || (clipOf(el) && !clipOf(el).open)) return;
     const r = b.getBoundingClientRect(), v = Math.round(clamp((1 - (e.clientY - r.top) / r.height) * 2, 0, 2) * 100) / 100;
-    if (row.dataset.kind === 'c') {
+    if (row.dataset.kind === 'c' && row.dataset.key) {
       const pts = F.fx.vpts[row.dataset.key] = F.fx.vpts[row.dataset.key] || [];
       pts.push([r4(xToC(e)), v]); pts.sort((p, q) => p[0] - q[0]);
     } else {
       const x = find(b.dataset.id);
       if (!x || !isSound(x)) return;
-      const dt = clamp((e.clientX - r.left) / r.width, 0, 1) * (x.to - x.from);
+      const dt = clamp(F.st ? xToT(e) - x.at : (e.clientX - r.left) / r.width * (x.to - x.from), 0, x.to - x.from);
       x.pts = [...(x.pts || []), [r4(dt), v]].sort((p, q) => p[0] - q[0]);
     }
     changed(); ctx.gainsChanged();
   });
-  tracksEl.addEventListener('pointermove', e => {
+  tracksEl.addEventListener('pointermove', e => dragMoved(e));
+  function dragMoved(e) {
     const d = F.drag;
     if (!d || !d.tl) return;
-    if (d.seek) { ctx.seekTo(xToC(e)); return; }
+    if (d.seek) { seekAt(xToT(e)); return; }
+    if (d.order) { orderMove(e, d); return; }
     if (d.speed) { speedMove(e, d); return; }
     if (d.trim) {
       const t = snapC(xToC(e), e, 'trim');
@@ -1448,6 +1717,7 @@ export function createFx(ctx) {
     if (d.spt) { soundPointMove(e); return; }
     const t = clipKind(d.x) ? xToC(e) : xToT(e), o = d.orig, x = d.x, dt = t - d.t0;
     if (!d.moved && Math.abs(xToT(e) - toTl(x, d.t0)) < vspan() * 3 / laneRect().width && !rowChange(e, d)) return;
+    if (!d.moved) { onlyShown(x); onlyShown(o); }
     d.moved = true;
     if (d.g === 'move') {
       const len = span(o).end - span(o).start;
@@ -1456,7 +1726,7 @@ export function createFx(ctx) {
         // the track under the pointer; past the top layer track / the last sound track: one new
         // track, at most (a block alone on the top track stays there)
         ti = o.track | 0;
-        const others = Math.max(-1, ...pool(d.kind).filter(y => y.id !== x.id).map(y => y.track | 0));
+        const others = tracksOf(d.kind, x.id) - 1;
         const top = Math.max(o.track | 0, others + 1);
         const rows = [...tracksEl.querySelectorAll(`.trow.${d.kind}`)];
         const hit = rows.find(r => { const rr = r.getBoundingClientRect(); return e.clientY >= rr.top && e.clientY < rr.bottom; });
@@ -1481,8 +1751,8 @@ export function createFx(ctx) {
     } else if (isSound(x)) {
       const len = o.to - o.from;
       const rm = room('a', x.track | 0, x, o);
-      if (d.g === 's') { const a2 = clamp(snapOwn(x, o.at + dt, e), Math.max(o.at - o.from, rm.lo), o.at + len - 0.1); x.from = o.from + (a2 - o.at); x.at = Math.max(0, a2); x.pts = a2 >= o.at ? cutPts(o.pts, a2 - o.at, len) : (o.pts || []).map(([dt, v]) => [r4(dt + o.at - a2), v]); }
-      else if (d.g === 'e') { const end = clamp(snapOwn(x, o.at + len + dt, e), o.at + 0.1, Math.min(M().outDur, o.at + (o.dur - o.from), rm.hi)); x.to = o.from + (end - o.at); }
+      if (d.g === 's') { const a2 = clamp(snapOwn(x, o.at + dt, e), Math.max(o.at - o.from, rm.lo), o.at + len - 0.1); x.from = o.from + (a2 - o.at); x.at = Math.max(lowest('a'), a2); x.pts = a2 >= o.at ? cutPts(o.pts, a2 - o.at, len) : (o.pts || []).map(([dt, v]) => [r4(dt + o.at - a2), v]); }
+      else if (d.g === 'e') { const end = clamp(snapOwn(x, o.at + len + dt, e), o.at + 0.1, Math.min(limit('a'), o.at + (o.dur - o.from), rm.hi)); x.to = o.from + (end - o.at); }
     } else {
       const k = d.kind;
       const rm = room(k, x.track | 0, x, o);
@@ -1493,7 +1763,7 @@ export function createFx(ctx) {
       if (x.type === 'zoom') { x.ein = Math.min(x.ein, (x.end - x.start) / 2); x.eout = Math.min(x.eout, (x.end - x.start) / 2); }
     }
     bump(); queueTracks(); renderProps();
-  });
+  }
   // a speed part's drags. Moving it or its start: the timeline before it doesn't depend on it, so the
   // pointer's clip time comes from the map without it. Its end: the clip time whose place on the new
   // timeline is under the pointer (found by halving, the part's own speed changing where it lands).
@@ -1523,35 +1793,44 @@ export function createFx(ctx) {
   }
   // a block dragged up or down onto another row counts as moved even before it moves in time
   const rowChange = (e, d) => d.g === 'move' && d.kind !== 'z' && d.kind !== 'sp' && !d.kind.startsWith('p:') && (() => { const r = tracksEl.querySelector(`.trk-b[data-id="${d.x.id}"]`); if (!r) return false; const rr = r.closest('.trow').getBoundingClientRect(); return e.clientY < rr.top || e.clientY >= rr.bottom; })();
-  // the volume points of the part a..b of a sound, counted from a. Where the line is cut it gets a point, so the
-  // part sounds the same as before.
-  function cutPts(pts, a, b) {
-    if (!pts || !pts.length) return [];
-    const out = pts.filter(p => p[0] >= a && p[0] <= b).map(([dt, v]) => [r4(dt - a), v]);
-    const edge = (at, d) => { if (!out.some(p => Math.abs(p[0] - d) < 0.0005)) out.push([r4(d), Math.round(curveAt(pts, at) * 1000) / 1000]); };
-    if (pts[0][0] < a) edge(a, 0);
-    if (pts[pts.length - 1][0] > b) edge(b, b - a);
-    return out.sort((p, q) => p[0] - q[0]);
-  }
   const endTracks = async () => {
     const d = F.drag;
     if (!d || !d.tl) return;
     F.drag = null;
-    if (F.resumeAfter) { F.resumeAfter = false; await endDrag(d); ctx.play(); return; }
+    if (F.resumeAfter) { F.resumeAfter = false; await endDrag(d); await arrived(); ctx.play(); return; }
     await endDrag(d);
   };
   const endDrag = async d => {
     if (d.seek) return;
-    if (d.trim) { ctx.trimDone(d.trim); bump(); renderAll(); return; }
+    if (d.order) {
+      const list = F.order;
+      F.order = null;
+      if (d.moved && list && list.some((x, i) => x !== JN().list()[i])) JN().reorder(list);
+      else if (d.moved) renderTracks();
+      else if (!d.open) { F.sel = null; seekAt(d.g0 - F.st.off); await arrived(); if (F.on) select('clip', true); }
+      return;
+    }
+    if (d.trim) { bump(); ctx.trimDone(d.trim); renderAll(); return; }
     if (d.cpt || d.spt) { changed(); ctx.gainsChanged(); return; }
     if (d.zstep) { changed(); return; }
     if (!d.moved) return;
     if (d.speed) { if (F.fx.sounds.length) await ctx.audioChanged(); changed(); return; }
+    rehome(d.x);
     if (isSound(d.x) || isPiece(d.x)) await ctx.audioChanged();
     changed();
   };
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) tracksEl.addEventListener(ev, endTracks);
-  tracksEl.addEventListener('contextmenu', e => {
+  tracksEl.addEventListener('contextmenu', e => menuAt(e));
+  function menuAt(e) {
+    const v = clipOf(e.target);
+    if (v && e.target.closest('.trow').dataset.kind === 'clip' && e.target.closest('.trk-b').dataset.id === 'clip') {
+      e.preventDefault();
+      if (v.open) select('clip', true);
+      const t = xToT(e);
+      openMenu(e.clientX, e.clientY, [{ icon: 'razor', text: 'Cut Here', hint: 'C', run: () => cutClip(v, t) }, '-', ...JN().menu(v.x)]);
+      return;
+    }
+    if (v && !v.open) { e.preventDefault(); if (!Q.exporting && !F.moving) foreign(e, v); return; }
     const ptEl = e.target.dataset && e.target.dataset.pt !== undefined ? e.target : null;
     const row = e.target.closest('.trow'), b = e.target.closest('.trk-b');
     if (ptEl && row) {
@@ -1602,7 +1881,7 @@ export function createFx(ctx) {
       '-',
       { text: 'Delete', hint: 'Del', run: () => remove(x.id), cls: 'danger' },
     ]);
-  });
+  }
   function clipPointMove(e) {
     const d = F.drag, pts = F.fx.vpts[d.key];
     if (!pts || !pts[d.i]) return;
@@ -1618,7 +1897,7 @@ export function createFx(ctx) {
     const r = b.getBoundingClientRect(), len = x.to - x.from;
     let v = clamp((1 - (e.clientY - r.top) / r.height) * 2, 0, 2);
     if (Math.abs(v - 1) < 0.05 && !e.altKey) v = 1;
-    const p = [r4(clamp((e.clientX - r.left) / r.width, 0, 1) * len), Math.round(v * 100) / 100];
+    const p = [r4(clamp(F.st ? xToT(e) - x.at : (e.clientX - r.left) / r.width * len, 0, len)), Math.round(v * 100) / 100];
     x.pts[d.i] = p; x.pts.sort((a, b2) => a[0] - b2[0]); d.i = x.pts.indexOf(p);
     bump(); queueTracks(); ctx.gainsChanged();
   }
@@ -1786,7 +2065,7 @@ export function createFx(ctx) {
     // (crop, fades and speed are in Effects)
     if (!title) {
       title = 'Clip';
-      box.append(h('div', 'fx-hint', F.sel === 'clip'
+      box.append(h('div', 'fx-hint', F.st && F.sel === 'clip' ? 'One of the combined clips. Drag it to another place, drag its ends to trim it. The clip itself stays as it is.' : F.sel === 'clip'
         ? 'The clip. Drag its ends on V1 to trim it. Crop, fades and speed are in the Effects tab.'
         : 'Click something on the timeline or the video to change it, or add text, shapes, audio and effects from the tabs on the left.'));
     }
@@ -1944,16 +2223,16 @@ export function createFx(ctx) {
     box.append(h('div', 'fx-hint', 'Drag the block or its ends on V1 to choose the part. Slowed parts take more room on the timeline; text, shapes and added sounds keep their length, and whatever comes after moves along.'));
   }
   function timeRow(box, l) {
-    const r = h('div', 'fx-prow fx-times');
+    const r = h('div', 'fx-prow fx-times'), off = F.st && !clipKind(l) ? F.st.off : 0, show = k => fmt(l[k] + off);
     for (const [k, label] of [['start', 'From'], ['end', 'To']]) {
-      const inp = h('input', 'qt-t'); inp.type = 'text'; inp.value = fmt(l[k]); inp.spellcheck = false;
-      inp.addEventListener('keydown', e => { if (e.key === 'Enter') inp.blur(); if (e.key === 'Escape') { inp.value = fmt(l[k]); inp.blur(); } });
+      const inp = h('input', 'qt-t'); inp.type = 'text'; inp.value = show(k); inp.spellcheck = false;
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') inp.blur(); if (e.key === 'Escape') { inp.value = show(k); inp.blur(); } });
       inp.addEventListener('blur', () => {
-        if (inp.value === fmt(l[k])) return; // not changed (the box shows hundredths, the time is finer)
-        const t = parse(inp.value);
-        if (isNaN(t)) { inp.value = fmt(l[k]); return; }
-        const s = k === 'start' ? clamp(t, 0, l.end - 0.1) : l.start, en = k === 'end' ? clamp(t, l.start + 0.1, limit(kindOf(l))) : l.end;
-        if (free(kindOf(l), l.track | 0, s, en - s, l.id)) { l.start = s; l.end = en; }
+        if (inp.value === show(k)) return; // not changed (the box shows hundredths, the time is finer)
+        const t = parse(inp.value) - off;
+        if (isNaN(t)) { inp.value = show(k); return; }
+        const s = k === 'start' ? clamp(t, lowest(kindOf(l)), l.end - 0.1) : l.start, en = k === 'end' ? clamp(t, l.start + 0.1, limit(kindOf(l))) : l.end;
+        if (free(kindOf(l), l.track | 0, s, en - s, l.id)) { l.start = s; l.end = en; rehome(l); }
         changed();
       });
       r.append(h('span', 'fx-plabel short', label), inp);
@@ -1994,6 +2273,7 @@ export function createFx(ctx) {
     }
     if ((k === 'delete' || k === 'backspace') && selFade()) { removeFade(selFade()); return true; }
     if ((k === 'delete' || k === 'backspace') && selected()) { remove(F.sel); return true; }
+    if (k === 'delete' && F.st && F.sel === 'clip') { JN().takeOut(openView().x); return true; }
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
     if (k === 'v') { setMode('select'); return true; }
     if (k === 'c') { setMode(F.mode === 'razor' ? 'select' : 'razor'); return true; }
@@ -2006,6 +2286,7 @@ export function createFx(ctx) {
     if (k === 'c' && selected()) { copyBlock(F.sel); return true; }
     if (k === 'd' && selected()) { duplicate(F.sel); return true; }
     if (k === 'k' && selected()) { split(F.sel); return true; }
+    if (k === 'k' && F.st && F.sel === 'clip') { cutClip(openView(), phT()); return true; }
     if (k === 'k' && selRow()) { if (!razorRows([selRow().key], Q.t)) ctx.status('Move the playhead inside the sound to cut it.', null, 4000); return true; }
     if (k === 'k' && Q.groups.length) { if (!razorRows(Q.groups.map(g => g.key), Q.t)) ctx.status('Move the playhead inside the sound to cut it.', null, 4000); return true; }
     if (k === 'v' && F.clipboard) return paste();
@@ -2019,7 +2300,7 @@ export function createFx(ctx) {
   // Trim or Edit: the timeline, asset panel and handles only exist in Edit
   function setOn(on) {
     F.on = !!on;
-    if (!on) { F.sel = null; F.tool = null; F.drag = null; clearTimeout(F.thumbTimer); }
+    if (!on) { F.sel = null; F.tool = null; F.drag = null; F.order = null; F.goal = null; F.markAt = null; clearTimeout(F.thumbTimer); }
     bump(); renderAll();
     if (on) requestAnimationFrame(() => { renderTracks(); });
   }
@@ -2030,7 +2311,23 @@ export function createFx(ctx) {
     hasContent: () => hasContent(F.fx), view: () => ({ ...F.v }), setView: (a, b) => setView(a, b),
     map: () => M(), syncMap: () => { if (syncMap()) { bump(); renderAll(); } },
     setState(fx) { load(fx); ctx.changed(); }, // tests
-    thumbCount: () => TH.frames.size, // tests
-    unload() { resetThumbs(); F.sel = null; F.tool = null; F.drag = null; clearInk(); levels.replaceChildren(); edit.replaceChildren(); edit.dataset.key = ''; F.drawKey = ''; },
+    thumbCount: () => [...TH.clips.values()].reduce((n, f) => n + f.size, 0), // tests
+    // several clips (join.mjs)
+    live: () => F.fx, carriedSounds: () => F.carry.sounds, stitch: () => F.st, seekAt, nudge, arrived, moving: () => !!F.moving,
+    ends: last => { if (!F.st || !F.on) return false; seekAt(last ? F.st.total - F.st.off - 1 / (Q.fps || 30) : -F.st.off); return true; },
+    moved: () => { syncStitch(); if (F.on && !F.drag) queueTracks(); }, // the trim or a sound changed
+    redraw: () => { if (F.on) { bump(); if (F.drag) queueTracks(); else renderAll(); } else { syncStitch(); F.drawKey = ''; } },
+    // where a clip dragged in would go: at the clips' ends, nearest to x (null: after the last one). Shows it, and gives
+    // its number; with nothing given the mark goes.
+    mark(x) {
+      if (x === undefined) { F.markAt = null; renderTracks(); return -1; }
+      const v0 = openView(), edges = F.st ? [...F.st.list.map(v => v.a + v.d), F.st.total - F.st.off] : [M().toOut(Q.tin), M().toOut(Q.tout)];
+      let k = edges.length - 1;
+      if (x !== null && v0) { const t = xToT({ clientX: x }); edges.forEach((o, i) => { if (Math.abs(o - t) < Math.abs(edges[k] - t)) k = i; }); }
+      if (F.markAt !== edges[k]) { F.markAt = edges[k]; renderTracks(); }
+      return k;
+    },
+    needsPic: l => OVER.has(l.type),
+    unload(many) { if (!many) resetThumbs(); F.sel = null; F.tool = null; F.drag = null; clearInk(); levels.replaceChildren(); edit.replaceChildren(); edit.dataset.key = ''; F.drawKey = ''; },
   };
 }

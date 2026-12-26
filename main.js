@@ -666,7 +666,7 @@ function cleanFx(fx) {
   for (const s of Array.isArray(fx.sounds) ? fx.sounds : []) {
     if (!s || s.mute || !(num(s.vol, 0, 2, 1) > 0.001) || typeof s.path !== 'string' || !fs.existsSync(s.path)) continue;
     if (atracks[s.track | 0] && atracks[s.track | 0].mute) continue;
-    const S = { key: 's:' + String(s.id), path: s.path, at: num(s.at, 0, 1e6), from: num(s.from, 0, 1e6), to: num(s.to, 0, 1e6), vol: num(s.vol, 0, 2, 1) };
+    const S = { key: 's:' + String(s.id), path: s.path, at: num(s.at, 0, 1e6), from: num(s.from, 0, 1e6), to: num(s.to, 0, 1e6), vol: num(s.vol, 0, 2, 1), on: !!s.on };
     if (!(S.to > S.from)) continue;
     out.sounds.push(S);
     // its volume points are kept relative to where it starts
@@ -894,20 +894,28 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     labels.length = 0;
     labels.push('[ctime]');
   }
+  // a sound that runs on over the next combined clip (on) isn't faded with this one, and is read from its start: a seek
+  // into an mp3 can be a little off, which would be heard where the clips meet
+  const through = [];
   fx.sounds.forEach((s, i) => {
     const from = Math.max(O0, s.at), to = Math.min(O0 + outLen, s.at + (s.to - s.from));
     if (to <= from + 0.01) return;
-    inputs.push('-ss', (s.from + from - s.at).toFixed(3), '-t', (to - from).toFixed(3), '-i', s.path);
+    const a = s.from + from - s.at;
+    if (s.on) inputs.push('-i', s.path); else inputs.push('-ss', a.toFixed(3), '-t', (to - from).toFixed(3), '-i', s.path);
     const c = curveExpr(fx.vpts[s.key], O0);
     const vol = c ? `volume='${f4(s.vol)}*(${c})':eval=frame` : `volume=${f4(s.vol)}`;
-    parts.push(`[${nIn++}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${Math.round((from - O0) * 1000)}:all=1,${vol}[s${i}]`);
-    labels.push(`[s${i}]`);
+    parts.push(`[${nIn++}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo${s.on ? `,atrim=start=${a.toFixed(6)}:end=${(a + to - from).toFixed(6)},asetpts=PTS-STARTPTS` : ''},adelay=${Math.round((from - O0) * 1000)}:all=1,${vol}[s${i}]`);
+    (s.on ? through : labels).push(`[s${i}]`);
   });
   let alabel = null;
+  const af = [];
+  if (fx.fades.ain) af.push(`afade=t=in:st=0:d=${f4(fx.fades.ain)}`);
+  if (fx.fades.aout) af.push(`afade=t=out:${fadeOut(fx.fades.aout)}`);
+  if (through.length) {
+    if (labels.length && af.length) { parts.push(`${labels.join('')}${[labels.length > 1 ? `amix=inputs=${labels.length}:duration=longest:normalize=0` : 'anull', 'apad', ...af].join(',')},atrim=end=${f4(outLen)}[faded]`); labels.length = 0; labels.push('[faded]'); }
+    labels.push(...through); af.length = 0;
+  }
   if (labels.length) {
-    const af = [];
-    if (fx.fades.ain) af.push(`afade=t=in:st=0:d=${f4(fx.fades.ain)}`);
-    if (fx.fades.aout) af.push(`afade=t=out:${fadeOut(fx.fades.aout)}`);
     const mix = labels.length > 1 ? `amix=inputs=${labels.length}:duration=longest:normalize=0` : 'anull';
     // silence to the end (a cut or a late sound can end before the trim does); -t stops it there
     parts.push(`${labels.join('')}${[mix, 'apad', ...af].join(',')}[aout]`);
@@ -1336,7 +1344,7 @@ async function intoPlace(out, make) {
 async function qtJoin(o) {
   const { as, dest } = o, audioOnly = as === 'audio', t0 = Date.now(), ext = audioOnly ? '.mp3' : '.mp4';
   const paths = (Array.isArray(o.paths) ? o.paths : []).filter(p => typeof p === 'string');
-  if (paths.length < 2) throw new Error('Joining takes at least two clips.');
+  if (paths.length < 2) throw new Error('Combining takes at least two clips.');
   const target = Number(o.target) > 0 && !audioOnly ? Math.min(4e9, Number(o.target)) : 0;
   state.cancelled = false;
   const edits = Array.isArray(o.edits) && o.edits.length === paths.length ? o.edits : []; // a clip's edit in the join; undefined: its saved one
@@ -1349,14 +1357,14 @@ async function qtJoin(o) {
     jobs.push({ src: p, ...j, used: edits[i] === undefined ? undefined : (edits[i] || {}).fx || null });
   }
   if (audioOnly && jobs.every(j => !j.sources.length && !(j.fx && j.fx.sounds.length))) throw new Error('These clips have no sound, or all of it is muted.');
-  const first = jobs[0], name = (first.title ? fileNameFor(first.title) || safeName(first.title) : outName(first.src, null).replace(/_trim$/, '')) + '_joined';
+  const first = jobs[0], name = (first.title ? fileNameFor(first.title) || safeName(first.title) : outName(first.src, null).replace(/_trim$/, '')) + '_combined';
   let out;
   if (dest === 'clipboard' || dest === 'temp') out = path.join(tempDir('copy'), name + ext);
   else {
     const where = freeName(exportFolder(first.src), name, ext);
     out = dest === 'saveas' ? await askWhere(where, audioOnly) : where;
     if (!out) return { cancelled: true };
-    if (paths.some(p => samePath(p, out))) throw new Error('That file is one of the clips being joined. Pick another name.');
+    if (paths.some(p => samePath(p, out))) throw new Error('That file is one of the clips being combined. Pick another name.');
     if (jobs.some(j => usesSound(j.src, j.used, out))) throw new Error('That file is a sound used in one of these clips. Pick another name.');
   }
   const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
@@ -1379,10 +1387,10 @@ async function qtJoin(o) {
         stopAll: () => { for (const c of state.kids) { try { c.kill(); } catch (e) { /* already gone */ } } } });
       if (x.tooLong) throw new Error(`Together they're too long to fit in ${sizeName(target)}. Trim them shorter or take one out.`);
       if (x.over) throw new Error(`It came out over ${sizeName(target)}. Trim the clips shorter or take one out.`);
-      if (!x.ok && !x.cancelled && x.name) throw new Error(`"${x.name}" couldn't be joined: ${(x.err || []).join(' | ')}`);
+      if (!x.ok && !x.cancelled && x.name) throw new Error(`"${x.name}" couldn't be combined: ${(x.err || []).join(' | ')}`);
       if (!x.ok) return x;
       const total = parts.reduce((s, p) => s + p.len, 0), got = await ffInfo(making);
-      if (Math.abs(got.duration - total) > 0.5) throw new Error(`The joined file came out ${Math.round(got.duration * 10) / 10} s long instead of ${Math.round(total * 10) / 10} s. One of the clips may be damaged.`);
+      if (Math.abs(got.duration - total) > 0.5) throw new Error(`The combined video came out ${Math.round(got.duration * 10) / 10} s long instead of ${Math.round(total * 10) / 10} s. One of the clips may be damaged.`);
       return x;
     });
     if (r.cancelled) return { cancelled: true };

@@ -47,7 +47,7 @@
           <span id="seltext"></span>
           <button class="btn sm ghost" id="selall">Select all</button>
           <button class="btn sm ghost" id="selcopy"><span class="ico" data-ico="copy"></span>Copy</button>
-          <button class="btn sm ghost" id="seljoin" hidden><span class="ico" data-ico="join"></span>Join</button>
+          <button class="btn sm ghost" id="seljoin" hidden><span class="ico" data-ico="join"></span>Combine</button>
           <button class="btn sm ghost danger" id="seldel"><span class="ico" data-ico="trash"></span>Delete</button>
           <button class="ibtn sm" id="selclear" title="Clear selection (Esc)"><span class="ico" data-ico="x"></span></button>
         </div>
@@ -162,7 +162,7 @@
         <h4 id="qtfxpropsh">Clip</h4>
         <div class="qt-card qt-fxprops" id="qtfxprops"></div>
         <div class="qt-clipprops">
-        <h4>Trim<span id="qtjoinnote" hidden>Only in the joined video</span></h4>
+        <h4>Trim<span id="qtjoinnote" hidden>Only in the combined video</span></h4>
         <div class="qt-card qt-trim">
           <label for="qtin">Start</label><input type="text" class="qt-t" id="qtin" spellcheck="false" title="Start time">
           <label for="qtout">End</label><input type="text" class="qt-t" id="qtout" spellcheck="false" title="End time">
@@ -199,6 +199,7 @@
           <button class="ibtn sm" id="qtundo" title="Undo (Ctrl+Z)" disabled><span class="ico" data-ico="undo"></span></button>
           <button class="ibtn sm" id="qtredo" title="Redo (Ctrl+Shift+Z)" disabled><span class="ico" data-ico="redo"></span></button>
           <span class="etl-time"><b id="etlcur">0:00.00</b> / <span id="etllen">0:00.00</span></span>
+          <button class="btn sm ghost" id="etlclips" title="Back to the combined clips" hidden>Combined clips</button>
         </div>
         <div class="etl-transport">
           <button class="ibtn sm" id="etlmarkin" title="Set the start here (I)"><span class="ico" data-ico="markIn"></span></button>
