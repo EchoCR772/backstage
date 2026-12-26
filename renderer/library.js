@@ -296,6 +296,130 @@ function infoBox(title, body) {
   x.onclick = done;
   ov.addEventListener('pointerdown', e => { if (e.target === ov && e.button === 0) done(); });
 }
+// ---------- Free Up Space (☰ > File) ----------
+// Trimmed clips can keep only their trimmed part: the originals wait in "Kept originals" until they're put back or
+// deleted, and that's when the space comes back. The other two lists delete whole clips, the usual way.
+const OLD_DAYS = 180, LONG_SECS = 180, SPACE_ROWS = 200;
+async function freeSpaceBox(start = 'trimmed') {
+  await showLibrary();
+  if (window.qtIsOpen && window.qtIsOpen()) return; // kept editing
+  let busy = false, tab = start, note = '', kept = [], no = {};
+  const { body, box } = dialog('Free up space', 'space', () => busy);
+  const tabs = h('div', 'sp-tabs'), list = h('div', 'sp-list'), foot = h('div', 'sp-foot');
+  body.append(h('p', '', 'Nothing is picked for you, and favorites are never listed.'), tabs, list);
+  box.append(foot);
+  const picked = { trimmed: new Set(), long: new Set(), old: new Set() };
+  const all = () => (L.data ? L.data.clips : []).filter(c => !c.fav && c.size > 0);
+  const cut = c => { const e = c.edit, d = c.duration || (e && e.dur) || 0; return e && !e.fx && e.out > e.in && d - (e.out - e.in) > 0.5 ? { a: e.in / d, b: Math.min(1, e.out / d), len: e.out - e.in, dur: d } : null; };
+  const kinds = {
+    trimmed: { name: 'Trimmed clips', get: () => all().filter(c => cut(c) && !no[c.path]).sort((a, b) => frees(b) - frees(a) || b.date - a.date), none: 'No trimmed clips to shorten. Clips with effects stay as they are.' },
+    long: { name: 'Longest recordings', get: () => all().filter(c => c.duration >= LONG_SECS).sort((a, b) => b.duration - a.duration), none: `Nothing over ${LONG_SECS / 60} minutes.` },
+    old: { name: 'Old and untouched', get: () => all().filter(c => Date.now() - c.date > OLD_DAYS * 864e5 && !c.edit && !c.title && !c.edited).sort((a, b) => b.size - a.size), none: 'No clips over 6 months old that were never named, trimmed or exported.' },
+  };
+  const keptPart = c => { const t = cut(c); return estSize(c.size, t.len, t.dur); };
+  const frees = c => (tab === 'trimmed' ? c.size - keptPart(c) : c.size);
+  const sum = cs => cs.reduce((s, c) => s + frees(c), 0);
+  const pics = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { pics.unobserve(e.target); const c = e.target._clip, k = knownThumb(c); (k ? Promise.resolve(k) : T.libThumb(c.path).then(r => { keepThumb(c, r); return r; })).then(r => { if (r && r.url) e.target.style.backgroundImage = `url("${r.url}")`; }); } }, { root: list, rootMargin: '400px 0px' });
+
+  function row(c) {
+    const on = picked[tab].has(c.path), el = h('button', 'sp-row' + (on ? ' on' : ''));
+    el.setAttribute('role', 'checkbox'); el.setAttribute('aria-checked', on);
+    const tick = h('span', 'sp-tick'); tick.append(icoSpan('check'));
+    const pic = h('span', 'sp-pic'); pic._clip = c; pics.observe(pic);
+    const text = h('span', 'sp-text'), size = h('span', 'sp-size');
+    const t = tab === 'trimmed' ? cut(c) : null;
+    text.append(h('b', '', clipTitle(c)), h('span', '', t ? `Keeps ${fmtLen(t.len)} of ${fmtLen(t.dur)}` : `${c.gameName}  ·  ${fmtWhen(c.date)}${c.duration ? '  ·  ' + fmtLen(c.duration) : ''}`));
+    el.append(tick, pic, text);
+    if (t) {
+      const bar = h('span', 'sp-bar'), part = h('span'); part.style.left = t.a * 100 + '%'; part.style.width = Math.max(1.5, (t.b - t.a) * 100) + '%'; bar.append(part);
+      el.append(bar); size.append(h('b', '', `${fmtSize(c.size)} → ${fmtSize(keptPart(c))}`), h('span', '', `frees about ${fmtSize(frees(c))}`));
+    } else size.append(h('b', '', fmtSize(c.size)));
+    el.append(size);
+    el.onclick = () => { if (busy) return; note = ''; const s = picked[tab]; if (s.has(c.path)) s.delete(c.path); else s.add(c.path); const x = s.has(c.path); el.classList.toggle('on', x); el.setAttribute('aria-checked', x); footer(); };
+    return el;
+  }
+  function keptRow(o) {
+    const el = h('div', 'sp-row kept'), text = h('span', 'sp-text'), size = h('span', 'sp-size');
+    text.append(h('b', '', o.name), h('span', '', `Set aside ${fmtWhen(o.at)}`));
+    size.append(h('b', '', fmtSize(o.size)));
+    const back = h('button', 'btn sm', 'Put Back'); back.title = 'The whole clip again, with its trim';
+    back.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      const r = await T.spacePutBack(o.id);
+      busy = false; note = r.ok ? `${o.name} is whole again.` : r.error;
+      await reload();
+    };
+    el.append(text, size, back);
+    return el;
+  }
+  const chosen = () => kinds[tab].get().filter(c => picked[tab].has(c.path));
+  function footer(progress) {
+    const say = h('div', 'sp-say'), cs = tab === 'kept' ? [] : chosen();
+    const btn = (text, cls, run, off) => { const b = h('button', 'mbtn ' + cls, text); b.disabled = !!off; b.onclick = run; return b; };
+    foot.replaceChildren(say);
+    if (busy) { say.append(h('b', '', progress || 'Starting...'), h('span', '', 'You can cancel. The clips already done stay done.')); foot.append(btn('Cancel', '', () => { T.cancel(); foot.querySelector('button').disabled = true; })); return; }
+    if (tab === 'kept') {
+      const total = kept.reduce((s, o) => s + o.size, 0);
+      say.append(h('b', '', note || `${plural(kept.length, '1 original', '# originals')}, ${fmtSize(total)}`), h('span', '', 'Deleting the originals frees the space, and can\'t be undone.'));
+      foot.append(btn(`Delete Originals (${fmtSize(total)})`, 'danger', async () => {
+        if (!(await confirmBox({ title: `Delete ${plural(kept.length, '1 original', '# originals')}?`, body: `This frees ${fmtSize(total)}. The trimmed clips stay. The parts that were cut off are gone for good, not in the Recycle Bin.` }))) return;
+        const r = await T.spaceDelete(kept.map(o => o.id), true);
+        note = r.ok ? (r.failed.length ? `Couldn't delete: ${r.failed.join('; ')}` : `Freed ${fmtSize(r.freed)}.`) : r.error;
+        await reload();
+      }, !kept.length));
+      return;
+    }
+    say.append(h('b', '', note || (cs.length ? `${cs.length} selected, ${tab === 'trimmed' ? 'about ' : ''}${fmtSize(sum(cs))}` : 'Nothing selected')),
+      h('span', '', tab === 'trimmed' ? 'The originals are kept until you delete them. That frees the space.' : L.deleteMode === 'delete' ? 'These are deleted for good.' : 'These go to the Recycle Bin. Emptying it frees the space.'));
+    if (tab === 'trimmed') foot.append(btn('Keep Trimmed Parts', 'primary', keep, !cs.length));
+    else foot.append(btn(cs.length > 1 ? `Delete ${cs.length} Clips` : 'Delete', 'danger', async () => { await trashClips(cs); note = ''; draw(); }, !cs.length));
+  }
+  async function keep() {
+    const cs = chosen();
+    note = ''; busy = true; list.classList.add('busy'); footer();
+    step = p => footer(`Keeping trimmed parts: ${p.at} of ${p.of}`);
+    const r = await T.spaceKeep(cs.map(c => c.path));
+    step = null; busy = false; list.classList.remove('busy');
+    if (!r.ok) { note = r.error; draw(); return; }
+    picked.trimmed.clear();
+    const why = r.left.map(x => `${clipTitle(cs.find(c => samePathR(c.path, x.path)))}: ${x.why}`);
+    note = `${r.done.length ? `${plural(r.done.length, '1 clip', '# clips')} shortened.` : r.cancelled ? 'Cancelled.' : 'Nothing was changed.'}${why.length ? ` Left as ${why.length === 1 ? 'it was' : 'they were'}: ${why.join('; ')}.` : ''}`;
+    if (r.done.length) tab = 'kept';
+    await reload();
+  }
+  let step = null;
+  spaceStep = p => { if (step) step(p); };
+  function draw() {
+    const names = Object.entries(kinds).map(([k, v]) => [k, v.name]).concat(kept.length || tab === 'kept' ? [['kept', `Kept originals (${kept.length})`]] : []);
+    tabs.replaceChildren(...names.map(([k, name]) => { const b = h('button', 'chip' + (k === tab ? ' on' : ''), name); b.onclick = () => { if (busy || k === tab) return; tab = k; note = ''; draw(); list.scrollTop = 0; }; return b; }));
+    pics.disconnect();
+    if (tab === 'kept') { list.replaceChildren(...(kept.length ? kept.map(keptRow) : [h('div', 'sp-none', 'No originals are kept.')])); footer(); return; }
+    const got = kinds[tab].get(), shown = got.slice(0, SPACE_ROWS);
+    for (const p of [...picked[tab]]) if (!shown.some(c => c.path === p)) picked[tab].delete(p);
+    list.replaceChildren(...(shown.length ? shown.map(row) : [h('div', 'sp-none', kinds[tab].none)]));
+    if (got.length > shown.length) list.append(h('div', 'sp-none', `The first ${SPACE_ROWS} of ${got.length}.`));
+    if (shown.length > 1) {
+      const every = shown.every(c => picked[tab].has(c.path)), b = h('button', 'linkbtn', every ? 'Select none' : 'Select all');
+      b.onclick = () => { if (busy) return; note = ''; for (const c of shown) if (every) picked[tab].delete(c.path); else picked[tab].add(c.path); draw(); };
+      tabs.append(b);
+    }
+    footer();
+  }
+  async function reload() {
+    L.mine++; await loadLibrary();
+    const o = await T.spaceOriginals();
+    if (o.ok) kept = o.list;
+    draw();
+  }
+  list.append(h('div', 'sp-none', 'Looking...'));
+  const [o, chk] = await Promise.all([T.spaceOriginals(), T.spaceCheck(all().filter(cut).map(c => c.path))]);
+  if (o.ok) kept = o.list;
+  if (chk.ok) no = chk.no;
+  draw();
+}
+let spaceStep = null;
+T.onSpaceProgress(p => { if (spaceStep) spaceStep(p); });
 // ---------- reports: a problem, and replies to the ones sent ----------
 let reportsUnread = 0;
 function showReportsDot() { $('appmenu').classList.toggle('dot', reportsUnread > 0); }
@@ -306,7 +430,8 @@ T.onReports(n => {
 });
 T.reportsList(false).then(r => { if (r.ok) { reportsUnread = r.unread; showReportsDot(); } });
 // a dialog with our own buttons; returns { box, body, done }
-function dialog(title, cls = '') {
+// (stay: while it says so, the dialog can't be closed)
+function dialog(title, cls = '', stay = null) {
   hideMenu(); hideTip();
   const ov = h('div', 'modal-ov'), box = h('div', 'modal wide ' + cls);
   const x = h('button', 'modal-x'); x.append(icoSpan('x'));
@@ -315,8 +440,9 @@ function dialog(title, cls = '') {
   ov.append(box); document.body.append(ov);
   requestAnimationFrame(() => ov.classList.add('on'));
   const free = holdFocus(ov, box);
-  const done = () => { document.removeEventListener('keydown', key, true); free(); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
+  const done = () => { if (stay && stay()) return; document.removeEventListener('keydown', key, true); free(); ov.classList.remove('on'); setTimeout(() => ov.remove(), 160); };
   const key = e => {
+    if (focusHolds[focusHolds.length - 1] !== ov) return; // a question is open on top of it
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') { e.preventDefault(); done(); } e.stopPropagation(); return; }
     e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); done(); }
   };
@@ -404,6 +530,8 @@ $('appmenu').onclick = e => {
     { text: 'File', sub: [
       { text: 'Open Video...', hint: 'Ctrl+O', run: () => pickFile() },
       { text: 'Add Clips Folder...', run: async () => folderAdded(await T.libAddFolder()) },
+      '-',
+      { text: 'Free Up Space...', run: () => freeSpaceBox() },
       '-',
       { text: 'Close Clip', hint: 'Ctrl+W', run: () => window.closeActiveTab(), disabled: !ed },
       { text: 'Exit', hint: 'Alt+F4', run: () => window.close() },
@@ -2922,6 +3050,17 @@ async function renderSettings() {
       };
       erow.append(b);
     }
+  });
+
+  // originals kept by Free Up Space
+  T.spaceOriginals().then(o => {
+    if (!o.ok || !o.list.length || !es.isConnected) return;
+    const s = section('library', 'Kept originals', 'Whole clips set aside by Free Up Space (in the File menu). They take up space until you delete them.');
+    const c = h('div', 'setcard'), r = h('div', 'setrow'), t = h('div', 'settext'), b = h('button', 'btn sm ghost', 'Show');
+    t.append(h('div', 'setname', `${plural(o.list.length, '1 original', '# originals')}, ${fmtSize(o.list.reduce((n, x) => n + x.size, 0))}`));
+    b.onclick = () => { closeSettings(); freeSpaceBox('kept'); };
+    r.append(t, b); c.append(r); s.append(c);
+    es.after(s);
   });
 
   // help add recording software (optional)

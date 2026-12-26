@@ -43,6 +43,12 @@ contextBridge.exposeInMainWorld('trimmer', {
   qtEditNow: (p, e) => ipcRenderer.sendSync('qt-edit-now', p, e), // the window is closing
   qtExport: o => ipcRenderer.invoke('qt-export', o),
   qtReplace: o => ipcRenderer.invoke('qt-replace', o),
+  spaceCheck: list => ipcRenderer.invoke('space-check', list),
+  spaceKeep: list => ipcRenderer.invoke('space-keep', list),
+  spaceOriginals: () => ipcRenderer.invoke('space-originals'),
+  spacePutBack: id => ipcRenderer.invoke('space-putback', id),
+  spaceDelete: (ids, confirmed) => ipcRenderer.invoke('space-delete', ids, confirmed),
+  onSpaceProgress: cb => ipcRenderer.on('space-progress', (_e, p) => cb(p)),
   qtPrepare: o => ipcRenderer.invoke('qt-prepare', o),
   qtEncoder: () => ipcRenderer.invoke('qt-encoder'),
   fxPng: dataUrl => ipcRenderer.invoke('fx-png', dataUrl),

@@ -1286,3 +1286,34 @@ body.qtfull .qt-stage.fsidle .qt-fsbar{opacity:0;pointer-events:none}
 .dragghost .spin{position:absolute;right:8px;top:8px;width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;animation:qtspin .8s linear infinite}
 body.dragearly{cursor:grabbing}
 body.dragearly>*{pointer-events:none}
+/* Free Up Space */
+.modal.space{width:900px;padding:22px 0 0;display:flex;flex-direction:column;max-height:calc(100vh - 80px)}
+.modal.space h2{margin:0 60px 4px 24px}
+.modal.space .modal-body{display:flex;flex-direction:column;min-height:0;max-height:none;overflow:hidden}
+.modal.space .modal-body>p{margin:0 24px 14px}
+.sp-tabs{display:flex;gap:6px;align-items:center;padding:0 24px 14px;border-bottom:1px solid var(--line2)}
+.sp-tabs .linkbtn{margin-left:auto}
+.sp-list{height:440px;min-height:120px;overflow-y:auto}
+.sp-list.busy{opacity:.5;pointer-events:none}
+.sp-row{display:flex;align-items:center;gap:16px;width:100%;padding:8px 24px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.sp-row.kept{cursor:default;padding:12px 24px}
+button.sp-row:hover{background:var(--panel2)}
+.sp-row:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.sp-tick{flex:none;width:18px;height:18px;border-radius:4px;border:1.5px solid var(--dim);display:flex;align-items:center;justify-content:center;color:transparent}
+.sp-tick .ico,.sp-tick svg{display:block;width:14px;height:14px}
+.sp-row.on .sp-tick{background:var(--acc);border-color:var(--acc);color:#fff}
+.sp-pic{flex:none;width:80px;height:45px;border-radius:4px;background:#000 center/cover no-repeat}
+.sp-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.sp-text b,.sp-text span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-text b,.sp-size b{font-weight:500;font-size:14px}
+.sp-text span,.sp-size span{font-size:12.5px;color:var(--mute)}
+.sp-bar{flex:none;position:relative;width:140px;height:5px;border-radius:3px;background:var(--line2)}
+.sp-bar span{position:absolute;top:0;bottom:0;border-radius:3px;background:var(--acc)}
+.sp-size{flex:none;width:170px;display:flex;flex-direction:column;gap:2px;text-align:right;font-variant-numeric:tabular-nums}
+.sp-none{padding:28px 24px;color:var(--mute);text-align:center}
+.sp-foot{display:flex;align-items:center;gap:12px;padding:16px 24px;border-top:1px solid var(--line2)}
+.sp-say{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font-size:14px}
+.sp-say b{color:#fff;font-weight:600}
+.sp-say span{color:var(--mute);font-size:13px}
+.sp-foot .mbtn{flex:none;padding:0 18px}
+.sp-foot .mbtn:disabled{opacity:.45;cursor:default}

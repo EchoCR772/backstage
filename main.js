@@ -346,6 +346,7 @@ function runFfmpeg(args, length, onProgress, job = state) {
     if (job.cancelled) { resolve({ ok: false, err: [], cancelled: true }); return; } // cancelled between two steps
     const tail = [];
     const child = spawn(FFMPEG, args, { windowsHide: true });
+    if (job.low) { try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (e) { /* ignore */ } } // (behind a game)
     job.child = child;
     (job.kids || (job.kids = new Set())).add(child);
     let buf = '';
@@ -965,7 +966,7 @@ async function makeFile(o) {
     return r.ok ? await makeFrom({ ...o, src }) : r;
   } finally { fs.rm(dir, { recursive: true, force: true }, () => {}); }
 }
-async function makeFrom({ src, info, start, length, audioOnly, list, out, progress, job, keepTracks, fx, target, mark, speed = 1 }) {
+async function makeFrom({ src, info, start, length, audioOnly, list, out, progress, job, keepTracks, fx, target, mark, speed = 1, onlySmart }) {
   mark = audioOnly ? [] : mark || ['-movflags', '+faststart'];
   if (!keepTracks && (fx || target || speed !== 1)) return fxMake({ src, info, start, length, list, fx, target, out, progress, job, audioOnly, mark, speed });
   if (audioOnly) return runFfmpeg(audioArgs({ src, info, start, length, list, audioOnly, out }), length, progress, job);
@@ -986,6 +987,7 @@ async function makeFrom({ src, info, start, length, audioOnly, list, out, progre
     } finally { fs.rm(work, { recursive: true, force: true }, () => {}); }
     fs.rmSync(out, { force: true }); // something was off: make it the normal way
   }
+  if (onlySmart) return { ok: false, err: ["it can't be cut without losing quality"] };
   const from = Math.max(0, start - 0.001); // (as in fxMake: the frame showing at the start is the first one)
   const build = videoArgs => {
     const a = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', ...av1In(info.codec),
@@ -1366,19 +1368,21 @@ async function qtReplace(o) {
   const tmp = partFile(src, 'replacing', '.mp4');
   const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
   state.part = tmp;
-  const r = await makeFile({ src, info, start, length: end - start, audioOnly: false, list: [], out: tmp, progress, job: state, keepTracks: true, mark: await markFor(src, 'replaced') })
+  const r = await makeFile({ src, info, start, length: end - start, audioOnly: false, list: [], out: tmp, progress, job: state, keepTracks: true, onlySmart: !!o.aside, mark: await markFor(src, 'replaced') })
     .finally(() => { state.part = null; });
-  if (!r.ok) { fs.rmSync(tmp, { force: true }); if (r.cancelled) return { cancelled: true }; throw new Error('Replacing failed: ' + r.err.join(' | ')); }
-  const wrong = await notWhole(tmp, src, info, start, end - start).catch(e => e.message);
+  if (!r.ok) { fs.rmSync(tmp, { force: true }); if (r.cancelled) return { cancelled: true }; throw new Error((o.aside ? '' : 'Replacing failed: ') + r.err.join(' | ')); }
+  const wrong = await notWhole(tmp, src, info, start, end - start).catch(e => e.message) || (o.aside && await damaged(tmp, end - start) ? 'the new file has errors in it' : null);
   if (wrong) { log('not replaced:', wrong); fs.rmSync(tmp, { force: true }); throw new Error(`The original was left as it was: ${wrong}.`); }
   if (state.cancelled) { fs.rmSync(tmp, { force: true }); return { cancelled: true }; }
+  let aside = null;
   // What's made is an MP4: an .mkv, .ts or .webm becomes "same name.mp4", next to anything that has that name already
   const at = /\.(mp4|m4v|mov)$/i.test(src) ? src : freeName(path.dirname(src), path.basename(src, path.extname(src)), '.mp4');
   try {
     // Discord's clip info goes back on the end, with the new length
     if (box) fs.appendFileSync(tmp, discordBoxWithLength(box, Math.round((end - start) * 1000)));
     dropPrepared(src);
-    if (at === src) await swapIn(tmp, src);
+    if (o.aside) aside = await setAside(src, tmp, { size: st.size, key: oldKey });
+    else if (at === src) await swapIn(tmp, src);
     else { // the new file is there before the old one goes
       fs.renameSync(tmp, at);
       try { await whenFree(src, () => fs.unlinkSync(src)); } catch (e) { fs.rmSync(at, { force: true }); throw e; }
@@ -1391,7 +1395,7 @@ async function qtReplace(o) {
   const nst = fs.statSync(at), now = at === src ? facts : (await fileFacts(at, path.basename(at), nst)).e; // (an MP4's own tags can be read)
   const all = names.all(), newKey = nameKey(nst, now.meta, now.tags);
   // (a copy of the original somewhere else still goes by the old key)
-  const copied = [...lastSeen].some(([k, x]) => x.key === oldKey && k !== editKey(src));
+  const copied = aside || [...lastSeen].some(([k, x]) => x.key === oldKey && k !== editKey(src));
   if (all[oldKey] && newKey !== oldKey) { all[newKey] = all[oldKey]; if (!copied) delete all[oldKey]; names.save(); }
   const ka = kept.all();
   if (ka[oldKey] && newKey !== oldKey) { ka[newKey] = ka[oldKey]; if (!copied) delete ka[oldKey]; kept.save(); }
@@ -1405,9 +1409,90 @@ async function qtReplace(o) {
   // Settings > File names: the file takes the clip's name too
   let to = at;
   if (renameFiles() && all[newKey]) { try { to = await renameFile(at, all[newKey]); } catch (e) { /* keeps its name */ } }
+  if (aside) saveAside(Object.assign(aside, { now: to, newKey, done: true }));
   return { size: nst.size, duration: newDur, smart: !!r.smart, path: to, name: path.basename(to), url: pathToFileURL(to).href };
 }
 
+// ---------- Free Up Space: a trimmed clip keeps only its trimmed part ----------
+// Like Replace original, but the original isn't gone: it moves to a hidden folder on the same drive (a rename, so
+// it's instant) and stays there until it's put back or deleted. (Not the Recycle Bin: that throws out its oldest
+// files for good once it's full.) Each one has its own folder, with a note of where it came from and its trim, so
+// nothing depends on Backstage's own data. The space comes back when the originals are deleted.
+const ASIDE = '.backstage-originals', NOTE = 'backstage.json';
+const asides = new Map(); // id -> the note: { id, dir, file, from, now, size, newSize, key, newKey, title, edit, at, done }
+const saveAside = r => writeWhole(path.join(r.dir, NOTE), JSON.stringify({ ...r, id: undefined, dir: undefined }));
+const heldFile = r => path.join(r.dir, r.file);
+const sizeAt = p => { try { return fs.statSync(p).size; } catch (e) { return -1; } };
+function forgetAside(r) { // (only what's ours, never a whole folder tree)
+  fs.rmSync(path.join(r.dir, NOTE), { force: true });
+  for (const d of [r.dir, path.dirname(r.dir)]) { try { fs.rmdirSync(d); } catch (e) { /* not empty */ } }
+  asides.delete(r.id);
+}
+async function setAside(src, tmp, { size, key }) {
+  const root = (await libFolders()).find(f => !f.missing && inside(f.path, src));
+  const home = path.join(root ? root.path : path.dirname(src), ASIDE);
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), dir = path.join(home, id);
+  fs.mkdirSync(dir, { recursive: true });
+  if (IS_WIN) execFile(sysTool('attrib.exe'), ['+h', home], { windowsHide: true }, () => {});
+  const homes = readSettings().asideHomes || [];
+  if (!homes.some(h => samePath(h, home))) writeSettings({ ...readSettings(), asideHomes: [...homes, home] });
+  const r = { id, dir, file: path.basename(src), from: src, now: src, size, newSize: sizeAt(tmp), key, title: names.all()[key] || null, edit: editFor(src) || null, at: Date.now(), done: false };
+  asides.set(id, r); // (being worked on: mendAsides leaves it alone)
+  try {
+    saveAside(r);
+    closeFd(src);
+    await swapIn(src, heldFile(r));
+    try { await swapIn(tmp, src); } catch (e) { fs.renameSync(heldFile(r), src); throw e; }
+  } catch (e) { if (fs.existsSync(heldFile(r))) asides.delete(id); else forgetAside(r); throw e; } // (still set aside: the next look puts it back)
+  return r;
+}
+// every frame and sound of the new file is decoded once: any complaint counts
+async function damaged(file, length) {
+  const look = async extra => { const r = await runFfmpeg(['-v', 'error', '-progress', 'pipe:1', '-nostats', '-i', file, '-map', '0:v:0', '-map', '0:a?', ...extra, '-f', 'null', '-'], length, null, state); return !r.ok || r.err.length > 0; };
+  // (clips with uneven frame times always get a complaint about those: looked at again with the times left alone)
+  return await look([]) && await look(['-fps_mode', 'passthrough', '-enc_time_base:v', 'demux']);
+}
+// Reads what's set aside, in the clip folders and wherever else some was put. One that Backstage was stopped in the
+// middle of is put right: the original goes back, as if nothing had happened.
+async function readAsides() {
+  const homes = [...(await libFolders()).filter(f => !f.missing).map(f => path.join(f.path, ASIDE)), ...(readSettings().asideHomes || [])];
+  const seen = new Set();
+  for (const home of homes) {
+    let ids = [];
+    try { ids = fs.readdirSync(home); } catch (e) { continue; }
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (asides.has(id)) continue;
+      const dir = path.join(home, id);
+      let r;
+      try { r = { ...JSON.parse(fs.readFileSync(path.join(dir, NOTE), 'utf8')), id, dir }; } catch (e) { continue; }
+      if (typeof r.file !== 'string' || path.basename(r.file) !== r.file || typeof r.from !== 'string') continue;
+      try {
+        if (!fs.existsSync(heldFile(r))) { if (!r.done && fs.existsSync(r.from)) forgetAside(r); continue; }
+        if (!r.done) {
+          if (sizeAt(r.from) === r.newSize && r.newSize !== r.size) fs.rmSync(r.from); // the shorter one, made from this original
+          if (!fs.existsSync(r.from)) { fs.renameSync(heldFile(r), r.from); if (r.edit) setEdit(r.from, r.edit); log('Free Up Space was interrupted; the original is back'); forgetAside(r); continue; }
+          saveAside(Object.assign(r, { done: true })); // something else has its place: it's kept and listed
+        }
+        asides.set(id, r);
+      } catch (e) { log("couldn't look after an original set aside:", e.message); }
+    }
+  }
+  for (const [id, r] of asides) if (r.done && !fs.existsSync(heldFile(r))) asides.delete(id);
+}
+// a clip with its original set aside got another path
+function asideMoved(p, to) { for (const r of asides.values()) if (samePath(r.now, p)) { r.now = to; try { saveAside(r); } catch (e) { /* its drive is gone */ } } }
+// why a trimmed clip can't be shortened without losing something, or null
+async function notShortened(p) {
+  const e = editFor(p);
+  if (!e || !(+e.out > +e.in)) return "it isn't trimmed";
+  if (cleanFx(e.fx)) return 'it has effects, which only an export keeps';
+  if (!/\.(mp4|m4v|mov)$/i.test(p)) return 'only MP4 clips can be shortened';
+  const info = await probeVideo(p);
+  if (info.codec !== 'h264') return "its video can't be cut without losing quality";
+  return null;
+}
 // ---------- the file takes the clip's name (Settings > File names, on by default) ----------
 // What the old name told Backstage (NVIDIA's ".DVR", the date in NVIDIA's and Encore's names, the game in
 // Discord's) is kept first (kept.json), and the saved edit and thumbnail follow the file. A clip open in
@@ -1447,6 +1532,7 @@ function moveNow(p, to) {
 // it belonged to a file that's gone: it's dropped (again: done before a crash, so what's there is this file's).
 function followFile(p, to, again) {
   const ek = editKey(p), tk = editKey(to);
+  asideMoved(p, to);
   if (ek !== tk) { // (else only capitals changed: paths are kept without them)
     const all = allEdits(), sil = silence.all();
     if (all[ek]) { all[tk] = all[ek]; delete all[ek]; saveEdits(); } else if (all[tk] && !again) { delete all[tk]; saveEdits(); }
@@ -2241,6 +2327,7 @@ async function scanLibrary() {
   const clipsOut = [];
   let n = 0;
   const progress = () => { if (++n % 100 === 0 && win && !win.isDestroyed()) win.webContents.send('lib-progress', n); };
+  await readAsides().catch(e => log('originals set aside:', e.message)); // (one it was stopped in the middle of goes back first)
   const roots = folders.filter(f => !f.missing).map(f => f.path);
   for (const f of folders) if (!f.missing) await scanFolder(f.path, f.kind, clipsOut, progress, roots);
   followMoved(clipsOut);
@@ -2777,6 +2864,84 @@ ipcMain.on('qt-edit-now', (ev, p, e) => { if (allowed(p)) setEdit(p, e); ev.retu
 const whileBusy = async fn => { state.busy++; try { return await fn(); } finally { state.busy--; } };
 ipcMain.handle('qt-export', wrap((_e, o) => whileBusy(() => qtExport(o || {}))));
 ipcMain.handle('qt-replace', wrap((_e, o) => whileBusy(() => qtReplace(o || {}))));
+// ---------- Free Up Space (see setAside) ----------
+ipcMain.handle('space-originals', wrap(async () => {
+  await readAsides();
+  return { list: [...asides.values()].filter(r => r.done).sort((a, b) => b.at - a.at).map(r => ({ id: r.id, name: r.title || path.basename(r.file, path.extname(r.file)), size: r.size, at: r.at })) };
+}));
+// The original takes its place again, with its trim; the shorter clip goes to the Recycle Bin.
+ipcMain.handle('space-putback', wrap(async (_e, id) => {
+  const r = asides.get(id);
+  if (!r || !fs.existsSync(heldFile(r))) throw new Error("That original isn't there anymore.");
+  if (qtFiles.has(editKey(r.now))) throw new Error('That clip is open. Close it first.');
+  const all = names.all(), fa = favs.all(), nk = r.newKey;
+  // the shorter clip as it was made (not one that was cut again since: that stays beside it)
+  if (sizeAt(r.now) === r.newSize) {
+    closeFd(r.now); dropPrepared(r.now);
+    await shell.trashItem(r.now);
+    if (fs.existsSync(r.now)) throw new Error("The shorter clip couldn't be moved to the Recycle Bin.");
+    setEdit(r.now, null);
+  }
+  fs.mkdirSync(path.dirname(r.from), { recursive: true });
+  const to = fs.existsSync(r.from) ? freeName(path.dirname(r.from), path.basename(r.from, path.extname(r.from)), path.extname(r.from)) : r.from;
+  await swapIn(heldFile(r), to);
+  // a name or a star it was given since
+  if (nk && nk !== r.key) { if (all[nk]) { all[r.key] = all[nk]; names.save(); } if (fa[nk]) { fa[r.key] = fa[nk]; favs.save(); } }
+  setEdit(to, r.edit);
+  forgetAside(r);
+  return { path: to };
+}));
+// For good: this is what frees the space.
+ipcMain.handle('space-delete', wrap(async (_e, ids, confirmed) => {
+  if (!confirmed) return { cancelled: true };
+  let freed = 0;
+  const failed = [];
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const r = asides.get(id);
+    if (!r || !r.done) continue;
+    try { fs.rmSync(heldFile(r), { force: true }); freed += r.size; forgetAside(r); } catch (e) { failed.push(`${r.title || r.file}: ${e.code === 'EBUSY' || e.code === 'EPERM' ? 'another app is using it' : e.message}`); }
+  }
+  return { freed, failed };
+}));
+ipcMain.handle('space-check', wrap(async (_e, paths) => {
+  const list = (Array.isArray(paths) ? paths : []).filter(p => inLibrary(p)), no = {};
+  await Promise.all(Array.from({ length: 4 }, async () => { for (let p; (p = list.pop());) { const why = await notShortened(p).catch(() => "it can't be read"); if (why) no[p] = why; } }));
+  return { no };
+}));
+// One clip after another. Cancel stops the one being made and leaves the rest; what's done stays done.
+ipcMain.handle('space-keep', wrap((_e, paths) => whileBusy(async () => {
+  if (DRY) throw new Error('The test build leaves your clips alone. This works in the installed app.');
+  const list = (Array.isArray(paths) ? paths : []).filter(p => inLibrary(p) && fs.existsSync(p)), done = [], left = [];
+  if (!list.length) throw new Error("Those clips aren't there anymore.");
+  // nothing is freed until the originals are deleted, so the trimmed parts need room first
+  const need = new Map();
+  for (const p of list) {
+    const e = editFor(p) || {}, root = (await libFolders()).find(f => !f.missing && inside(f.path, p)), dir = root ? root.path : path.dirname(p);
+    need.set(dir, (need.get(dir) || 0) + fs.statSync(p).size * Math.min(1, Math.max(0, (e.out - e.in) / (e.dur || e.out))));
+  }
+  for (const [dir, n] of need) {
+    let free = Infinity;
+    try { const s = fs.statfsSync(dir); free = s.bavail * s.bsize; } catch (e) { /* can't tell */ }
+    if (free < n * 1.1 + 100 * 1048576) throw new Error(`The trimmed parts need about ${sizeName(n)} first, and ${path.parse(dir).root} has ${sizeName(free)} free. Pick fewer clips.`);
+  }
+  state.cancelled = false;
+  for (const [i, p] of list.entries()) {
+    if (state.cancelled) break;
+    if (win && !win.isDestroyed()) win.webContents.send('space-progress', { at: i + 1, of: list.length });
+    try {
+      if (qtFiles.has(editKey(p))) throw new Error('it is open');
+      const why = await notShortened(p), e = editFor(p), size = sizeAt(p);
+      if (why) throw new Error(why);
+      if (state.cancelled) break; // (qtReplace starts by clearing it)
+      state.low = true;
+      const r = await qtReplace({ path: p, start: e.in, end: e.out, aside: true });
+      if (r.cancelled) break;
+      done.push({ path: r.path, size, newSize: r.size });
+    } catch (err) { left.push({ path: p, why: niceError(err) }); } finally { state.low = false; }
+  }
+  return { done, left, cancelled: state.cancelled };
+})));
+
 // make a trim ahead of time (while editing, hovering a card): o = { path, start?, end?, audio? }
 ipcMain.handle('qt-prepare', wrap(async (_e, o) => {
   const src = o && o.path;
