@@ -2428,12 +2428,24 @@ function gameMenu(e, g) {
 }
 
 let toastTimer = null;
-function libToast(text, cls) {
-  const t = $('libtoast');
+let toastGone = null;
+// act: { ms } how long it stays, and a button in it { text, run, gone }: gone() is called when the message goes away (its time
+// is up or another one takes its place) without the button being pressed
+function libToast(text, cls, act) {
+  const t = $('libtoast'), before = toastGone;
+  toastGone = null;
+  if (before) before();
   t.textContent = text;
-  t.className = 'show' + (cls ? ' ' + cls : '');
+  t.className = 'show' + (cls ? ' ' + cls : '') + (act && act.text ? ' act' : '');
+  const hide = () => { clearTimeout(toastTimer); t.className = ''; const g = toastGone; toastGone = null; if (g) g(); };
+  if (act && act.text) {
+    const b = h('button', 'toastbtn', act.text);
+    b.onclick = e => { e.stopPropagation(); toastGone = null; hide(); act.run(); };
+    t.append(b);
+    toastGone = act.gone || null;
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.className = ''; }, cls === 'err' ? 7000 : 3500);
+  toastTimer = setTimeout(hide, act ? act.ms || 8000 : cls === 'err' ? 7000 : 3500);
 }
 
 // ---------- toolbar ----------

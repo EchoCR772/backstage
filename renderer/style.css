@@ -92,6 +92,9 @@ body.resizing *{user-select:none}
 #libtoast{position:absolute;left:50%;bottom:22px;transform:translate(-50%,10px);background:#1a191c;border:1px solid var(--line2);border-radius:9px;padding:9px 14px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:70%;box-shadow:0 8px 24px rgba(0,0,0,.45)}
 #libtoast.show{opacity:1;transform:translate(-50%,0)}
 #libtoast.err{color:var(--err)}
+#libtoast.act.show{pointer-events:auto;padding-right:7px}
+#libtoast .toastbtn{margin-left:12px;padding:4px 10px;border:0;border-radius:6px;background:var(--panel2);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
+#libtoast .toastbtn:hover{background:var(--line2)}
 
 .setsec{margin-bottom:26px}
 .setsec h3{font-size:15px;margin:0 0 4px}
