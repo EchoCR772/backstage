@@ -177,13 +177,11 @@ const lineOf = f => (String(spawnSync(FF, ['-hide_banner', '-i', f]).stderr).mat
     await w.evaluate(c => window.openQuickTrim(c), tsClip);
     await w.waitForFunction(p => window.qtActivePath() === p && document.getElementById('qtstage').dataset.renderer, ts); await w.waitForTimeout(800);
     await w.evaluate(() => window.qtApi.seekTo(3)); await w.waitForTimeout(700);
-    const seen = await w.evaluate(() => {
-      const c = [...document.querySelectorAll('#qtstage canvas')].find(e => e.offsetWidth > 100), k = document.createElement('canvas'), g = k.getContext('2d');
-      k.width = 640; k.height = 360; g.drawImage(c, 0, 0, 640, 360);
-      let n = 0;
-      for (let b = 0; b < 10; b++) if (g.getImageData(b * 64 + 32, 40, 1, 1).data[0] > 128) n |= 1 << b;
-      return n;
-    });
+    // (from a picture of the screen: drawImage gives black for a WebGPU canvas on a real graphics card)
+    const shot = await (await w.evaluateHandle(() => [...document.querySelectorAll('#qtstage canvas')].find(e => e.offsetWidth > 100))).asElement().screenshot();
+    const px = ff(['-f', 'png_pipe', '-i', '-', '-vf', 'scale=640:360,format=gray', '-f', 'rawvideo', '-'], { input: shot });
+    let seen = 0;
+    for (let b = 0; b < 10; b++) if (px[40 * 640 + b * 64 + 32] > 128) seen |= 1 << b;
     check(near(seen, 179, 2), 'and the editor shows the same moments', seen);
     await w.evaluate(() => window.qtHide());
 

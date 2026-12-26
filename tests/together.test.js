@@ -12,7 +12,7 @@ const { launch, checker, OUT, FF } = require('./helpers');
   const day = d => path.join(dir, `Peak 2026.10.${d} - 20.10.10.01.DVR.mp4`);
   const make = (d, size, secs) => execFileSync(FF, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=30:duration=${secs}`, '-f', 'lavfi', '-i', `sine=f=440:d=${secs}`,
     '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', day(d)]);
-  make(20, '1920x1080', 20); // slowed down to 0.25x, this takes long enough
+  make(20, '1920x1080', 60); // slowed down to 0.25x, this takes long enough (20 s was done too soon with a graphics card's encoder)
   make(19, '1920x1080', 20);
   make(18, '640x360', 6);
   for (const d of [17, 16, 15, 14]) fs.copyFileSync(day(18), day(d));

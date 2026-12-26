@@ -72,7 +72,7 @@ async function join({ parts, work, out, target, atOnce, run, progress, job, mark
     const worker = async () => {
       while (next < parts.length && !bad && !job.cancelled) {
         const i = next++, p = parts[i], file = path.join(work, `${turn}-${i}${ext}`);
-        const r = await p.make(how && { w: how.w, h: how.h, sized: how.sized, level, ...how.pieces[i], soft: turn === 2 }, file, x => { at[i] = x; tell(); })
+        const r = await p.make(how && { w: how.w, h: how.h, sized: how.sized, level, peak: Math.max(...how.pieces.map(x => x.k)), ...how.pieces[i], soft: turn === 2 }, file, x => { at[i] = x; tell(); })
           .catch(e => ({ ok: false, err: [e.message] }));
         if (!r.ok) { if (!bad) { bad = { ...r, name: p.name }; stopAll(); } return; }
         at[i] = 1; tell();

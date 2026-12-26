@@ -15,7 +15,7 @@ const { launch, checker, OUT, FF } = require('./helpers');
       '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', f]);
     return f;
   };
-  make('Peak 2026.10.20 - 20.10.10.01.DVR.mp4', '1920x1080', 20); // slowed down to 0.25x, this takes long enough
+  make('Peak 2026.10.20 - 20.10.10.01.DVR.mp4', '1920x1080', 60); // slowed down to 0.25x, this takes long enough (20 s was done too soon with a graphics card's encoder)
   make('Peak 2026.10.19 - 20.10.10.01.DVR.mp4', '640x360', 6);
 
   const { app, w, errs, ex } = await launch({ name: 'stopexport', library: [path.join(lib, 'nv')] });

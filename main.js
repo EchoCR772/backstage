@@ -146,7 +146,7 @@ const psQuote = s => "'" + String(s).replace(/['\u2018\u2019\u201a\u201b]/g, '$&
 // Put a file on the clipboard the same way Explorer's Ctrl+C does, so Discord can paste it.
 async function copyFileToClipboard(p) {
   const list = Array.isArray(p) ? p : [p];
-  if (QUIET) { quietClip = list[0]; return; }
+  if (QUIET) { quietClip = list.join('\n'); return; }
   if (IS_WIN) {
     const r = await powershell(`Set-Clipboard -LiteralPath ${list.map(psQuote).join(',')}; (Get-Clipboard -Format FileDropList | Select-Object -First 1).FullName`);
     if (!r || !list.some(x => path.resolve(r).toLowerCase() === path.resolve(x).toLowerCase())) throw new Error("Couldn't put the clip on the clipboard.");
@@ -166,7 +166,7 @@ async function clipStamp() {
 // returns the first one that is an existing file.
 async function clipboardPath() {
   const isFile = p => { try { return !!p && fs.statSync(cleanPath(p)).isFile(); } catch (e) { return false; } };
-  if (QUIET) return isFile(quietClip) ? quietClip : null;
+  if (QUIET) { const first = quietClip.split('\n')[0]; return isFile(first) ? first : null; }
   if (IS_WIN) {
     try {
       const buf = await clipboard.readBuffer('FileNameW');
@@ -917,10 +917,19 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   if (audioOnly && !alabel) throw new Error('All the audio is muted, so there is nothing to export.');
   const enc = audioOnly ? null : piece && piece.soft ? { name: 'libx264', args: X264 } : await pickEncoder();
   const vargs = (e, k) => {
-    if (!sized) return e.args(k);
+    if (!sized) return e.name === 'libx264' ? e.args(k) : peaked(e.args(k));
     if (e.name === 'libx264') return ['-c:v', 'libx264', '-preset', 'veryfast', '-b:v', `${k}k`, '-maxrate', `${k}k`, '-bufsize', `${k * 2}k`, '-pix_fmt', 'yuv420p'];
     const a = e.args(k), i = a.indexOf('-maxrate');
     if (i >= 0) a[i + 1] = `${k}k`;
+    return peaked(a);
+  };
+  // A graphics card's encoder writes the peak rate and buffer into the video's settings: the pieces of a join all get
+  // the same ones (each keeps its own average), so the joined file has one block of settings (Apple's player wants that)
+  const peaked = a => {
+    if (!piece || !piece.peak) return a;
+    const i = a.indexOf('-maxrate'), j = a.indexOf('-bufsize');
+    if (i >= 0) a[i + 1] = `${sized ? piece.peak : Math.round(piece.peak * 1.5)}k`;
+    if (j >= 0) a[j + 1] = `${piece.peak * 2}k`;
     return a;
   };
   // Windows allows about 32,000 characters in a command: a long description goes in a file
@@ -3872,7 +3881,8 @@ function argvFile(argv) {
 // is left alone (quietClip stands in for it) and no Explorer window opens.
 const QUIET = app.isPackaged ? '' : process.env.BACKSTAGE_QUIET || '';
 if (QUIET) app.commandLine.appendSwitch('mute-audio');
-let quietClip = '';
+let quietClip = ''; // (the copied files, one per line, as on Linux; tests read and set it through global.quietClip)
+if (QUIET) Object.defineProperty(global, 'quietClip', { get: () => quietClip, set: v => { quietClip = String(v); } });
 function showQuietly() {
   const sink = () => { try { win.moveAbove(`window:${QUIET}:0`); } catch (e) { /* no desktop handle: just unfocused */ } };
   win.setOpacity(0); // not seen until it's at the bottom

@@ -25,8 +25,9 @@ function library() {
   const { app, w, errs } = await launch({ name: 'fit', library: [F.lib] });
   const say = () => w.$eval('#libtoast', e => (e.classList.contains('show') ? e.textContent : ''));
   const until = (re, ms = 60000) => w.waitForFunction(s => { const t = document.getElementById('libtoast'); return t.classList.contains('show') && new RegExp(s).test(t.textContent); }, re, { timeout: ms, polling: 50 }).then(say, () => say());
-  const board = () => app.evaluate(({ clipboard }) => clipboard.readText()).then(t => t.split('\n').filter(Boolean));
-  const put = t => app.evaluate(({ clipboard }, x) => clipboard.writeText(x), t);
+  // (on a PC someone is using the tests leave the real clipboard alone: the app's stand-in for it is read instead)
+  const board = () => app.evaluate(({ clipboard }) => (global.quietClip !== undefined ? global.quietClip : clipboard.readText())).then(t => t.split('\n').filter(Boolean));
+  const put = t => app.evaluate(({ clipboard }, x) => { if (global.quietClip !== undefined) global.quietClip = x; else clipboard.writeText(x); }, t);
   const run = (fn, files) => w.evaluate(([f, ps]) => { (f === 'copy' ? copyClips : fitClips)(ps.map(p => L.data.clips.find(c => c.path === p))); }, [fn, files]);
   const menu = async f => { await w.click(`#libgrid .clip:has(.cfile:text-is("${path.basename(f)}"))`, { button: 'right' }); await w.waitForTimeout(250); const t = await w.$eval('#ctxmenu', m => m.innerText); await w.keyboard.press('Escape'); await w.waitForTimeout(200); return t; };
   try {
