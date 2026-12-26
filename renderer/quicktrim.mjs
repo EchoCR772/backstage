@@ -506,8 +506,9 @@ const qbox = $('qt').querySelector('.qt-box');
 const TOP_MIN = 338;
 const tlShown = () => Math.min(UI.tlH, Math.max(200, innerHeight - 40 - TOP_MIN));
 // In a narrow one the sidebar (and Trim's clip list with it) goes down to pictures while the editor is
-// open, when less than MID_MIN would be left for the video. Your own choice for the sidebar isn't changed.
-const MID_MIN = 400;
+// open, when less than MID_MIN would be left for the video: that includes a 1080p screen at 150% scaling (1280
+// wide), not a 1366 wide laptop. Your own choice for the sidebar isn't changed.
+const MID_MIN = 480;
 function squeeze() {
   const on = Q.visible && !L.side.collapsed && !L.wide && innerWidth - L.side.w - UI.clipsW - UI.sideW < MID_MIN;
   if (on === !!L.squeezed) return;
