@@ -33,7 +33,7 @@ function setListen(v) {
 }
 
 // a map that leaves time alone (no speed anywhere)
-const SAME = { identity: true, toOut: t => t, toClip: t => t, between: (a, b) => [{ c0: a, c1: b, o0: a, rate: 1, mute: false }] };
+const SAME = { identity: true, toOut: t => t, toClip: t => t, gaps: [], between: (a, b) => [{ c0: a, c1: b, o0: a, rate: 1, mute: false }] };
 
 // Most files start at 0. A .ts (or one cut from a stream) can start at 1.4 s or hours in; ffmpeg counts from
 // there, so times are given from there here too, or a trim would cut somewhere else than shown.
@@ -207,9 +207,13 @@ class Session {
     // another speed somewhere: the clip's sound goes through one time-stretcher (at 1x it passes the
     // sound through unchanged) and comes out as one continuous stream; a muted part starts it afresh
     const plain = map.identity && rate === 1;
-    let st = null, outAt = 0;
+    let st = null, outAt = 0, last = null; // last: clip time the stream has got to
+    let next = fpos;
     try {
-      for await (const { buffer, timestamp: ts } of t.sink.buffers(fpos + t.zero)) {
+     while (next != null) {
+      const from0 = next;
+      next = null;
+      for await (const { buffer, timestamp: ts } of t.sink.buffers(from0 + t.zero)) {
         const timestamp = ts - t.zero;
         if (gen !== this.gen || t.dead) return;
         if (to != null && timestamp >= to) return;
@@ -220,7 +224,12 @@ class Session {
         if (plain) startNode(buffer, when(timestamp + skip), skip, len);
         else {
           const sr = buffer.sampleRate, ca = timestamp + skip - off;
+          // well inside a part that's cut out: on from its end, without decoding the rest of it
+          const gap = map.gaps.find(g => ca >= g.c0 && ca < g.c1);
+          if (gap && gap.c1 - ca > 0.5) { next = gap.c1 + off; break; }
           for (const sg of map.between(ca, ca + len)) {
+            if (last != null && sg.c0 > last + 0.001) st = null; // (something was cut out before this)
+            last = sg.c1;
             if (sg.mute) { st = null; continue; }
             const i0 = Math.round((sg.c0 - (timestamp - off)) * sr), n = Math.max(0, Math.min(buffer.length - i0, Math.round((sg.c1 - sg.c0) * sr)));
             if (!n) continue;
@@ -240,6 +249,7 @@ class Session {
         while (gen === this.gen && when(timestamp) - this.ctx.currentTime > AHEAD) await sleep(60);
         if (gen !== this.gen) return;
       }
+     }
     } catch (e) {
       console.warn('audio track stopped:', e);
     }

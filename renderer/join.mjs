@@ -119,7 +119,7 @@ export function createJoin(ctx) {
   }
   const hiddenIn = (v, l) => l.hidden || (v.fx.vtracks[l.track | 0] || {}).hidden;
   const mutedIn = (v, s) => s.mute || (v.fx.atracks[s.track | 0] || {}).mute;
-  const added = l => l.type !== 'zoom' && l.type !== 'speed';
+  const added = l => l.type !== 'zoom' && !TimeMap.TYPES.includes(l.type);
   // a sound that starts before the clip's own start plays from there
   function fromStart(s, a) {
     if (s.at >= a) return s;

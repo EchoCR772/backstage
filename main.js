@@ -652,6 +652,13 @@ function cleanFx(fx) {
       }
       continue;
     }
+    // parts that are cut out, and freezes: TimeMap's too
+    if (l && (l.type === 'cut' || l.type === 'freeze')) {
+      const x = { type: l.type, start: num(l.start, 0, 1e6), end: num(l.end, 0, 1e6) };
+      if (l.type === 'freeze') x.len = num(l.len, 0.05, 60, 1);
+      if (x.end > x.start + (l.type === 'cut' ? 0.01 : 1e-5)) out.speeds.push(x);
+      continue;
+    }
     if (!l || l.hidden || !['zoom', 'blur', ...OVERLAYS].includes(l.type)) continue;
     if (l.type !== 'zoom' && vtracks[l.track | 0] && vtracks[l.track | 0].hidden) continue; // zooms are on V1, which can't be hidden
     const L = { type: l.type, track: num(l.track, 0, 99, 0) | 0, start: num(l.start, 0, 1e6), end: num(l.end, 0, 1e6) };
@@ -696,7 +703,7 @@ function cleanFx(fx) {
   for (const k of ['vin', 'vout', 'ain', 'aout']) if (num(f[k], 0, 10, 0) > 0) out.fades[k] = num(f[k], 0, 10, 0);
   return out.crop || out.layers.length || out.sounds.length || out.speeds.length || Object.keys(out.vpts).length || Object.keys(out.fades).length || Object.keys(out.cuts).length ? out : null;
 }
-const f4 = n => String(Math.round(n * 10000) / 10000);
+const f4 = n => String(Math.round(n * 10000) / 10000), f8 = n => n.toFixed(8);
 // a volume curve through the points (straight lines between them), on the export's own clock
 function curveExpr(pts, off) {
   if (!pts || !pts.length) return null;
@@ -774,7 +781,8 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   const segs = [];
   for (const g of map.between(start, end)) {
     const last = segs[segs.length - 1];
-    if (last && last.rate === g.rate && last.mute === g.mute) last.c1 = g.c1; else segs.push({ ...g });
+    if (last && last.rate === g.rate && last.mute === g.mute && g.c0 - last.c1 < 1e-6) last.c1 = g.c1;
+    else segs.push({ ...g, jump: g.c0 - (last ? last.c1 : start) > 1e-6 }); // (jump: something before it is cut out)
   }
   let cw = even(W), ch = even(H), cx = 0, cy = 0;
   if (fx.crop) {
@@ -827,12 +835,15 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
       const keep = [['range', col.range], ['color_primaries', col.primaries], ['color_trc', col.transfer], ['colorspace', col.matrix]].filter(x => x[1]).map(x => x.join('=')).join(':');
       parts.push(`${cur}fps=${f4(fps)}:start_time=0,zoompan=z='${z.z}':x='${z.x}':y='${z.y}':d=1:s=${cw}x${ch}:fps=${f4(fps)}${keep ? `,setparams=${keep}` : ''}${o}`); cur = o;
     }
-    // the frames move to their time on the timeline (repeated when slower, skipped when faster)
+    // The frames move to their time on the timeline (repeated when slower or frozen, skipped when faster). Those of a
+    // part that's cut out all land where it was; the last one of them is the one that's showing where it goes on.
     if (!map.identity) {
       const X = '(T-STARTT)';
-      const e = stepsExpr(X, segs.map(g => ({ to: f4(g.c1 - start), e: `(${f4(g.o0 - O0)}+(${X}-${f4(g.c0 - start)})/${f4(g.rate)})` })));
+      const e = stepsExpr(X, segs.map(g => ({ to: f4(g.c1 - start), e: `(${f4(g.o0 - O0)}+${g.jump ? `max(0,${X}-${f4(g.c0 - start)})` : `(${X}-${f4(g.c0 - start)})`}/${g.hold ? f8(g.rate) : f4(g.rate)})` })));
+      // (a freeze at the very end has no frame after it to last until)
+      const held = segs.filter(g => g.hold).reduce((n, g) => n + (g.c1 - g.c0) / g.rate, 0);
       const o = next();
-      parts.push(`${cur}setpts='(${e})/TB',fps=${f4(ofps)}${o}`); cur = o;
+      parts.push(`${cur}setpts='(${e})/TB',fps=${f4(ofps)}${held ? `,tpad=stop_mode=clone:stop_duration=${f4(held)}` : ''}${o}`); cur = o;
     }
     // blur boxes and drawn layers, bottom track first: a blur blurs everything under it
     for (const l of fx.layers.filter(x => x.type !== 'zoom' && seen(x))) {
@@ -890,9 +901,10 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   // its speed with its pitch kept (atempo), a muted part is silent, and the parts join up again
   if (!map.identity && labels.length) {
     const mixed = labels.length > 1 ? `amix=inputs=${labels.length}:duration=longest:normalize=0,` : '';
-    const n = segs.length, outs = segs.map((_, j) => `[cs${j}]`);
-    parts.push(`${labels.join('')}${mixed}apad=whole_dur=${f4(length)}${n > 1 ? `,asplit=${n}${outs.join('')}` : outs[0]}`);
+    const n = segs.length, outs = segs.map((_, j) => `[cs${j}]`), heard = outs.filter((_, j) => !segs[j].hold);
+    parts.push(`${labels.join('')}${mixed}apad=whole_dur=${f4(length)}${heard.length > 1 ? `,asplit=${heard.length}${heard.join('')}` : heard[0] || ',anullsink'}`);
     segs.forEach((g, j) => {
+      if (g.hold) { parts.push(`aevalsrc=0|0:c=stereo:s=48000:d=${f4((g.c1 - g.c0) / g.rate)},aformat=sample_fmts=fltp:channel_layouts=stereo[ct${j}]`); return; }
       const tempo = atempo(g.rate);
       parts.push(`${outs[j]}atrim=start=${f4(g.c0 - start)}:end=${f4(g.c1 - start)},asetpts=PTS-STARTPTS${g.mute ? ',volume=0' : ''}${tempo.length ? ',' + tempo.join(',') : ''}[ct${j}]`);
     });

@@ -225,7 +225,7 @@ export function createFx(ctx) {
   // a piece's kind is its row ('p:<row key>'): pieces only move along their own row
   // speed parts live on V1 too (their own band, under the zooms)
   const kindOf = x => (isPiece(x) ? 'p:' + x.ckey : isSound(x) ? 'a' : x.type === 'zoom' ? 'z' : x.type === 'speed' ? 'sp' : 'v');
-  const onV1 = l => l.type === 'zoom' || l.type === 'speed';
+  const onV1 = l => l.type === 'zoom' || TimeMap.TYPES.includes(l.type);
   const pool = kind => (kind.startsWith('p:') ? (cutOf(kind.slice(2)) || { pieces: [] }).pieces
     : kind === 'a' ? F.fx.sounds : kind === 'z' ? F.fx.layers.filter(l => l.type === 'zoom')
       : kind === 'sp' ? F.fx.layers.filter(l => l.type === 'speed') : F.fx.layers.filter(l => !onV1(l)));

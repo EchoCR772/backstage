@@ -39,6 +39,7 @@ screen too, without focus or sound, and leaves the clipboard alone.
 - `searchclear.test.js`: the clear button in the search box above the cards.
 - `changegame.test.js`: Change Game... on one clip and a selection (a game from the list or a new name), Undo, Automatic, kept through a rename, a restart and Replace original, carried by copies; no file moves.
 - `watchspeed.test.js`: watching slower or faster (Shift+, and Shift+.): the pace with and without sound, the pitch, added sounds, speed parts, full screen; nothing made or saved changes, the next clip plays normally.
+- `timeparts.test.js`: parts that are cut out and freezes: the timeline's map, each frame and the sound of the export, playing over them.
 - `games.test.js`: finding a game (sidebar search and Recent / Alphabetical sort), Edit's tabs in the sidebar, the Clips tab's game picker, folding the panel, the timeline running under the sidebar.
 - `fixes.test.js`: his Nov 2 round: Discard after playing in Edit, a newly saved clip showing up in the editor's list, a half-written clip getting its picture once finished, drawing after undo, Edit's full transport bar and icons, tooltips below the title bar, V1 pictures kept while scrolling.
 - `fullscreen.test.js`: the editor's full screen (Trim's and Edit's buttons, F, Esc, the exit button; covers the window with nothing over it, play bar time over the trim, seek line, the bar hiding while playing, only playback keys, F11 kept, Ctrl+W leaves it). Also runs with `--gpu` directly.

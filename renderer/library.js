@@ -1840,11 +1840,11 @@ function dragPicture(c, card) {
 // the trim and how long the file it makes plays (the trim's speed and Edit's speed parts: TimeMap)
 const trimOf = c => {
   const e = c.edit, d = c.duration || (e && e.dur) || 0, s = e && [0.25, 0.5, 1.5, 2, 4].includes(+e.speed) ? +e.speed : 1;
-  const sp = e && e.fx && Array.isArray(e.fx.layers) ? e.fx.layers.filter(l => l && l.type === 'speed') : [];
+  const sp = e && e.fx && Array.isArray(e.fx.layers) ? e.fx.layers.filter(l => l && TimeMap.TYPES.includes(l.type) && l.end > l.start) : [];
   if (!e || !d || (e.in <= 0.01 && e.out >= d - 0.01 && s === 1 && !sp.length)) return null;
   const a = Math.max(0, e.in || 0), b = Math.min(d, e.out || d);
   const m = TimeMap.build(sp, s, d);
-  return { a, b, s, len: m.toOut(b) - m.toOut(a), parts: sp.length };
+  return { a, b, s, len: m.toOut(b) - m.toOut(a), parts: sp.length, gaps: m.gaps };
 };
 const showLength = (el, c) => setLength(el.querySelector('.cdur'), c);
 function setLength(d, c) {
@@ -2115,6 +2115,9 @@ function startPreview(el, c) {
     if (preview.video !== vid) { fill.style.width = '0'; return; }
     const t = trimOf(c);
     if (t && !preview.dragging && !vid.seeking && (vid.currentTime >= t.b || vid.currentTime < t.a - 0.3)) vid.currentTime = t.a; // loop the kept part
+    // (what's cut out isn't played; one that reaches the end starts it over)
+    const gap = t && !preview.dragging && !vid.seeking && t.gaps.find(g => vid.currentTime >= g.c0 && vid.currentTime < g.c1 - 0.05);
+    if (gap) vid.currentTime = gap.c1 < t.b - 0.05 || gap.c0 <= t.a ? gap.c1 : t.a;
     const a = t ? t.a : 0, b = t ? t.b : vid.duration;
     if (vid.duration && !preview.dragging) fill.style.width = Math.min(100, Math.max(0, (vid.currentTime - a) / (b - a) * 100)) + '%';
     requestAnimationFrame(tick);

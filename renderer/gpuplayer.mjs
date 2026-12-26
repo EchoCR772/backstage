@@ -386,8 +386,35 @@ export class GpuPlayer {
     };
   }
 
+  // The frames to play from `from` on, without the parts that are cut out (gaps: [{ c0, c1 }]). Those after a gap are
+  // looked up a little before they're due: finding them can take a moment, and the picture would stand still.
+  async *wanted(sink, from, gaps) {
+    const left = gaps.filter(g => g.c1 > from), start = t => { const it = sink.samples(Math.max(0, t))[Symbol.asyncIterator](); return { it, r: it.next() }; };
+    if (left.length && left[0].c0 <= from) from = left.shift().c1;
+    let now = start(from), then = null;
+    try {
+      for (;;) {
+        const g = left.shift();
+        let r = await now.r;
+        while (!r.done && !(g && r.value.timestamp >= g.c0)) {
+          if (g && !then && r.value.timestamp > g.c0 - 1.5) { then = start(g.c1); then.r.catch(() => { /* thrown again when it's its turn */ }); }
+          yield r.value;
+          r = await now.it.next();
+        }
+        if (r.value) r.value.close();
+        if (!g) return;
+        now.it.return();
+        now = then || start(g.c1);
+        then = null;
+      }
+    } finally {
+      now.it.return();
+      if (then) { then.r.then(r => { if (r.value) r.value.close(); }, () => { /* never shown */ }); then.it.return(); }
+    }
+  }
+
   // play from `from`, showing whichever frame is due according to clock()
-  play(clock, from) {
+  play(clock, from, gaps = []) {
     this.stop();
     const gen = ++this.gen;
     this.playing = true;
@@ -399,7 +426,7 @@ export class GpuPlayer {
     let ended = false;
     (async () => {
       try {
-        for await (const s of sink.samples(Math.max(0, from))) {
+        for await (const s of this.wanted(sink, from, gaps)) {
           if (gen !== this.gen) { s.close(); return; }
           queue.push(s);
           while (queue.length >= 8 && gen === this.gen) await new Promise(r => { this.wake = r; });
@@ -480,13 +507,15 @@ export class ElementPlayer {
   }
   get renderer() { return 'video'; }
   show(t) { if (!this.playing) this.v.currentTime = t; }
-  play(clock, from) {
+  play(clock, from, gaps, still = () => false) { // still(t): the picture stands still there (a freeze)
     const gen = ++this.gen;
     this.playing = true;
     this.v.currentTime = from;
     this.v.play().catch(() => {});
     const tick = () => {
       if (gen !== this.gen) return;
+      if (still(clock())) { if (!this.v.paused) { this.v.pause(); this.v.currentTime = clock(); } requestAnimationFrame(tick); return; }
+      if (this.v.paused && !this.v.ended) this.v.play().catch(() => {});
       const diff = this.v.currentTime - clock();
       if (Math.abs(diff) > 0.15) this.v.currentTime = clock();
       this.v.playbackRate = (this.pace || 1) * (Math.abs(diff) > 0.03 ? (diff > 0 ? 0.97 : 1.03) : 1); // (pace: watched slower or faster)

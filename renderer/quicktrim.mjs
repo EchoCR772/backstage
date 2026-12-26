@@ -38,7 +38,10 @@ const FX = createFx({
   panelChanged: () => window.qtSideChanged(), // a sidebar tab folded the panel away or opened it
   silentOpen: () => !!Q.silentOpen, // the side panel's silent tracks are unfolded
   // the timeline's time changed (a speed part, the trim's speed): the sound follows it
-  mapChanged: m => { if (Q.session) Q.session.setMap(m); },
+  mapChanged: m => {
+    if (Q.session) Q.session.setMap(m);
+    if (Q.playing && !Q.starting && Q.player && String(m.gaps.map(g => [g.c0, g.c1])) !== Q.gaps) playPicture(clock()); // (it reads ahead: something else is left out now)
+  },
   clips: () => JN,
 });
 // several clips joined into one video: the strip above Trim's timeline (join.mjs)
@@ -129,6 +132,7 @@ window.qtHasTab = p => !!findTab(p);
 window.qtActivatePath = p => { const t = findTab(p); if (t) activate(t); return !!t; };
 window.closeActiveTab = () => qtHide();
 // what the app menu's Playback items do
+window.qtShown = () => (Q.player && Q.player.lastShown != null ? Q.player.lastShown : null); // tests: the frame that's showing
 window.qtApi = {
   toggle: () => toggle(), step: d => step(d), seek: d => seekTo(now() + d), loop: () => $('qtloop').click(), watch: d => watchStep(d),
   isLoop: () => Q.loop, hasPrev: () => !!neighbor(-1), hasNext: () => !!neighbor(1),
@@ -842,6 +846,11 @@ const clock = () => {
   const m = FX.map();
   return m.toClip(m.toOut(Q.base.t) + (performance.now() - Q.base.p) / 1000 * Q.watch);
 };
+function playPicture(from) {
+  const m = FX.map();
+  Q.gaps = String(m.gaps.map(g => [g.c0, g.c1]));
+  Q.player.play(clock, from, m.gaps, t => FX.map().holdAt(t));
+}
 async function play(from = Q.t) {
   if (!Q.player || !Q.dur) return;
   if (from < Q.tin - 0.01 || from >= Q.tout - 0.03) from = Q.tin;
@@ -851,7 +860,7 @@ async function play(from = Q.t) {
   Q.base = { t: from, p: performance.now() };
   fsWake();
   Q.player.pace = Q.watch;
-  Q.player.play(clock, from);
+  playPicture(from);
   if (Q.session) await Q.session.play(from);
   Q.base = { t: from, p: performance.now() };
   Q.starting = false;
