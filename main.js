@@ -945,6 +945,8 @@ async function markFor(src, what) {
   } catch (err) { args.push('-metadata', `backstage=${what}`); }
   return args;
 }
+// every sound track copied, except kinds that don't belong in an MP4 (a WebM's Vorbis, an MKV's uncompressed sound)
+const tracksAsTheyAre = info => ['-c:a', 'copy', ...info.audio.flatMap((a, i) => (/^(vorbis|pcm_)/i.test(a.codec || '') ? [`-c:a:${i}`, 'aac', `-b:a:${i}`, '192k'] : []))];
 // ffmpeg can't find an exact moment in a .ts (it has no index, and a trim could start a second late): it's put in
 // an .mkv first, as it is, and the work is done from that
 async function makeFile(o) {
@@ -967,7 +969,7 @@ async function makeFrom({ src, info, start, length, audioOnly, list, out, progre
     const work = tempDir('cut');
     const run = (args, len) => runFfmpeg(args, len, null, job);
     const a = keepTracks
-      ? { inputs: ['-ss', start.toFixed(6), '-t', length.toFixed(6), '-i', src], maps: ['-map', '1:a?'], args: ['-c:a', 'copy', '-map_metadata', '1'] }
+      ? { inputs: ['-ss', start.toFixed(6), '-t', length.toFixed(6), '-i', src], maps: ['-map', '1:a?'], args: [...tracksAsTheyAre(info), '-map_metadata', '1'] }
       : muxAudio({ src, info, start, length, list });
     try {
       const r = await smartcut.cut({ src, info, start, end, p, out, work, run, headArgs: enc.args(sourceKbps(info)), audio: a, progress: x => progress && progress(x), avIn: av1In(info.codec), extra: mark });
@@ -980,7 +982,7 @@ async function makeFrom({ src, info, start, length, audioOnly, list, out, progre
   const build = videoArgs => {
     const a = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', ...av1In(info.codec),
       '-ss', from.toFixed(6), '-t', length.toFixed(6), '-i', src, '-map', '0:v:0', ...videoArgs];
-    if (keepTracks) a.push('-map', '0:a?', '-c:a', 'copy', '-map_metadata', '0');
+    if (keepTracks) a.push('-map', '0:a?', ...tracksAsTheyAre(info), '-map_metadata', '0');
     else a.push(...audioArgs({ src, info, start, length, list, inline: true }));
     a.push(...mark, out);
     return a;
@@ -1255,10 +1257,11 @@ app.on('will-quit', () => {
 // so the clip keeps its place in the library and its audio can still be changed later.
 // The new file takes the original's place. Windows refuses while anything still has the original open (an ffmpeg
 // that was just stopped, the library reading it, an antivirus), so it's tried again for a few seconds.
-async function swapIn(tmp, src) {
+const swapIn = (tmp, src) => whenFree(src, () => fs.renameSync(tmp, src));
+async function whenFree(src, change) {
   for (const end = Date.now() + 8000; ;) {
     closeFd(src);
-    try { fs.renameSync(tmp, src); return; } catch (e) {
+    try { change(); return; } catch (e) {
       if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || Date.now() > end) throw e;
     }
     await new Promise(r => setTimeout(r, 100));
@@ -1304,18 +1307,24 @@ async function qtReplace(o) {
   const wrong = await notWhole(tmp, src, info, start, end - start).catch(e => e.message);
   if (wrong) { log('not replaced:', wrong); fs.rmSync(tmp, { force: true }); throw new Error(`The original was left as it was: ${wrong}.`); }
   if (state.cancelled) { fs.rmSync(tmp, { force: true }); return { cancelled: true }; }
+  // What's made is an MP4: an .mkv, .ts or .webm becomes "same name.mp4", next to anything that has that name already
+  const at = /\.(mp4|m4v|mov)$/i.test(src) ? src : freeName(path.dirname(src), path.basename(src, path.extname(src)), '.mp4');
   try {
     // Discord's clip info goes back on the end, with the new length
     if (box) fs.appendFileSync(tmp, discordBoxWithLength(box, Math.round((end - start) * 1000)));
     dropPrepared(src);
-    await swapIn(tmp, src);
+    if (at === src) await swapIn(tmp, src);
+    else { // the new file is there before the old one goes
+      fs.renameSync(tmp, at);
+      try { await whenFree(src, () => fs.unlinkSync(src)); } catch (e) { fs.rmSync(at, { force: true }); throw e; }
+    }
   } catch (e) { fs.rmSync(tmp, { force: true }); throw new Error("Couldn't replace the original: " + e.message); }
   // the dates go back to the original's (Windows' created date too)
-  try { fs.utimesSync(src, st.atime, st.mtime); } catch (e) { /* ignore */ }
-  if (IS_WIN) await powershell(`(Get-Item -LiteralPath ${psQuote(src)}).CreationTimeUtc = [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.round(st.birthtimeMs)}).UtcDateTime`);
+  try { fs.utimesSync(at, st.atime, st.mtime); } catch (e) { /* ignore */ }
+  if (IS_WIN) await powershell(`(Get-Item -LiteralPath ${psQuote(at)}).CreationTimeUtc = [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.round(st.birthtimeMs)}).UtcDateTime`);
   // its name moves with it (the size changed), the trim is reset, the audio settings stay
-  const nst = fs.statSync(src);
-  const all = names.all(), newKey = nameKey(nst, facts.meta, facts.tags);
+  const nst = fs.statSync(at), now = at === src ? facts : (await fileFacts(at, path.basename(at), nst)).e; // (an MP4's own tags can be read)
+  const all = names.all(), newKey = nameKey(nst, now.meta, now.tags);
   // (a copy of the original somewhere else still goes by the old key)
   const copied = [...lastSeen].some(([k, x]) => x.key === oldKey && k !== editKey(src));
   if (all[oldKey] && newKey !== oldKey) { all[newKey] = all[oldKey]; if (!copied) delete all[oldKey]; names.save(); }
@@ -1323,13 +1332,14 @@ async function qtReplace(o) {
   if (ka[oldKey] && newKey !== oldKey) { ka[newKey] = ka[oldKey]; if (!copied) delete ka[oldKey]; kept.save(); }
   const fa = favs.all();
   if (fa[oldKey] && newKey !== oldKey) { fa[newKey] = fa[oldKey]; if (!copied) delete fa[oldKey]; favs.save(); }
-  const ed = editFor(src), newDur = (await ffInfo(src)).duration || end - start;
+  if (at !== src) followFile(src, at);
+  const ed = editFor(at), newDur = (await ffInfo(at)).duration || end - start;
   // (and the speed: Replace original only shortens the file)
   const keepAudio = ed && ed.audio && Object.keys(ed.audio).length, keepSpeed = ed && cleanSpeed(ed.speed) !== 1;
-  setEdit(src, keepAudio || keepSpeed ? { in: 0, out: newDur, dur: newDur, audio: (ed && ed.audio) || {}, ...(keepSpeed ? { speed: cleanSpeed(ed.speed) } : {}) } : null);
+  setEdit(at, keepAudio || keepSpeed ? { in: 0, out: newDur, dur: newDur, audio: (ed && ed.audio) || {}, ...(keepSpeed ? { speed: cleanSpeed(ed.speed) } : {}) } : null);
   // Settings > File names: the file takes the clip's name too
-  let to = src;
-  if (renameFiles() && all[newKey]) { try { to = await renameFile(src, all[newKey]); } catch (e) { /* keeps its name */ } }
+  let to = at;
+  if (renameFiles() && all[newKey]) { try { to = await renameFile(at, all[newKey]); } catch (e) { /* keeps its name */ } }
   return { size: nst.size, duration: newDur, smart: !!r.smart, path: to, name: path.basename(to), url: pathToFileURL(to).href };
 }
 

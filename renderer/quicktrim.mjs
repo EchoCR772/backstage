@@ -1275,7 +1275,7 @@ async function replaceOriginal() {
   pause();
   if (!(await confirmBox({
     title: 'Replace the original?',
-    body: `The original video will be permanently deleted. The trimmed clip (${fmtLen(Q.tout - Q.tin)}) takes its place with the same ${L.renameFiles && Q.clip.title ? 'date and audio tracks, under the name "' + Q.clip.title + '"' : 'file name, date and audio tracks'}.`,
+    body: `The original video will be permanently deleted. The trimmed clip (${fmtLen(Q.tout - Q.tin)}) takes its place with the same ${L.renameFiles && Q.clip.title ? 'date and audio tracks, under the name "' + Q.clip.title + '"' : /\.(mp4|m4v|mov)$/i.test(Q.clip.path) ? 'file name, date and audio tracks' : 'date and audio tracks, as an .mp4 file'}.`,
     ok: 'Replace',
   }))) return;
   const tab = Q.loaded, c = Q.clip;
