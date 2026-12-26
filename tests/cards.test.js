@@ -70,12 +70,12 @@ const { launch, checker, openDiscordClip, ROOT, OUT, LIB, FF, probe } = require(
     const gaps = await w.$eval(first, async e => { const g = () => { const r = s => e.querySelector(s).getBoundingClientRect(); return [r('.csnd').top - r('.cact').bottom, r('.cbottom').top - r('.csnd').bottom]; }; const a = g(), ow = e.style.width, oh = e.style.height; e.style.width = '310px'; e.style.height = Math.round(310 * 9 / 16) + 66 + 'px'; const b = g(); e.style.width = ow; e.style.height = oh; return [...a, ...b].map(Math.round); });
     check(gaps[0] >= 4 && gaps[1] >= 25 && gaps[2] >= 4 && gaps[3] >= 25, 'the speaker has its own room', gaps);
 
-    // sound: off at first, on for every card once clicked, remembered
+    // sound: off at first, on for every card once clicked, until the app closes
     const muted = () => w.$eval(first, e => { const v = e.querySelector(':scope > video'); return v && v.muted; });
-    await w.mouse.move(box.x + 120, box.y + 80); await w.waitForTimeout(500);
+    await w.mouse.move(box.x + 120, box.y + 80); await w.waitForTimeout(800);
     check(await muted() === true, 'previews start without sound');
     await w.click(`${first} >> .csnd`); await w.waitForTimeout(200);
-    check(await muted() === false && await w.evaluate(() => JSON.parse(localStorage.library).sound) === true, 'the speaker turns it on, and it is remembered');
+    check(await muted() === false && await w.evaluate(() => 'sound' in JSON.parse(localStorage.library)) === false, 'the speaker turns it on, for this run only');
     check(await w.$('#qt.on') === null, "and doesn't open the clip");
     const tips = () => w.$$eval('#libgrid .csnd', e => [...new Set(e.map(x => x.title || x.dataset.tip))].join());
     check(await tips() === 'Mute', 'its tooltip says Mute on every card', await tips());

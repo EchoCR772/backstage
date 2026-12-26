@@ -1267,3 +1267,17 @@ body.qtfull .qt-stage.fsidle .qt-fsbar{opacity:0;pointer-events:none}
   .qt-box.edit .qt-foot .btn{padding-left:6px;padding-right:6px;gap:6px}
   .qt-box.edit .qt-foot .qt-split .btn:first-child{min-width:0}
 }
+/* Home's volume for the hover previews: a speaker and a slider beside Sort */
+.libright{display:flex;align-items:center;gap:10px;margin-left:auto}
+#cardsound{display:flex;align-items:center;gap:4px}
+#cardsound[hidden]{display:none}
+#cardvol{appearance:none;width:92px;height:20px;margin:0;background:none;cursor:pointer}
+#cardvol::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--text) var(--v,0%),var(--panel2) var(--v,0%))}
+#cardvol::-webkit-slider-thumb{appearance:none;width:12px;height:12px;margin-top:-4px;border-radius:50%;background:var(--text)}
+#cardsound.off #cardvol{opacity:.45}
+/* a clip dragged before its file is made: its picture follows the mouse until the real drag takes over */
+.dragghost{position:fixed;left:0;top:0;z-index:999;pointer-events:none;opacity:.8}
+.dragghost img{display:block;width:150px}
+.dragghost .spin{position:absolute;right:8px;top:8px;width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;animation:qtspin .8s linear infinite}
+body.dragearly{cursor:grabbing}
+body.dragearly>*{pointer-events:none}

@@ -19,6 +19,8 @@ const L = {
   seen: {},            // view -> when it was last left (clips saved after that are NEW)
   opened: new Set(),   // clips opened this session (no longer NEW)
   viewKey: null, newSince: null,
+  sound: false,        // hover previews' sound: off at every start, on until the app closes
+  cardVol: 0.3,        // how loud they are (Home's slider), remembered
 };
 try {
   const p = JSON.parse(localStorage.getItem('library') || '{}');
@@ -27,12 +29,12 @@ try {
   if (p.gameSort === 'alpha') L.gameSort = 'alpha';
   if (Array.isArray(p.folders)) L.folders = p.folders.filter(x => typeof x === 'string');
   if (typeof p.months === 'boolean') L.months = p.months;
-  L.sound = p.sound === true;
+  if (p.cardVol > 0 && p.cardVol <= 1) L.cardVol = p.cardVol;
   if (p.side) L.side = { w: Math.min(460, Math.max(220, +p.side.w || 300)), collapsed: !!p.side.collapsed };
   if (p.seen && typeof p.seen === 'object') L.seen = p.seen;
 } catch (e) { /* ignore */ }
 const saveLibPrefs = () => {
-  try { localStorage.setItem('library', JSON.stringify({ game: L.game, folders: L.folders, kind: L.kind, sort: L.sort, gameSort: L.gameSort, months: L.months, side: L.side, seen: L.seen, oldExportsSeen: L.oldExportsSeen, sound: L.sound })); } catch (e) { /* ignore */ }
+  try { localStorage.setItem('library', JSON.stringify({ game: L.game, folders: L.folders, kind: L.kind, sort: L.sort, gameSort: L.gameSort, months: L.months, side: L.side, seen: L.seen, oldExportsSeen: L.oldExportsSeen, cardVol: L.cardVol })); } catch (e) { /* ignore */ }
 };
 
 // The filters above the cards (Nov 4, his call): Clips are the short saved moments (Discord clips,
@@ -85,7 +87,7 @@ let appVersion = '';
 // settings the page itself acts on
 const skipSecs = () => L.skip || 10;
 function useSettings(r) {
-  L.hoverPlay = r.hoverPlay; $('libgrid').classList.toggle('nohover', r.hoverPlay === false); L.exportTo = r.exportTo;
+  L.hoverPlay = r.hoverPlay; $('libgrid').classList.toggle('nohover', r.hoverPlay === false); $('cardsound').hidden = r.hoverPlay === false; L.exportTo = r.exportTo;
   if (L.skip !== r.skip) { L.skip = r.skip; if (window.qtSkipChanged) window.qtSkipChanged(); }
 }
 T.settingsGet().then(r => { if (r.ok) { appVersion = r.version; L.deleteMode = r.deleteMode; L.editSave = r.editSave; L.renameFiles = r.renameFiles; L.dry = r.dry; L.discordLimit = r.discordLimit; useSettings(r); } });
@@ -1530,21 +1532,65 @@ const cardsFor = path => [...document.querySelectorAll('#libgrid .clip')].filter
 let dragTimer = null;
 const needsMaking = c => !!(c.edit || c.title);
 function readyDrag(c, ms) {
+  if (earlyDrag) return;
   clearTimeout(dragTimer);
   if (!needsMaking(c)) return;
   dragTimer = setTimeout(() => T.dragPrepare(c.path), ms);
 }
+// Dragged before that file is made: a small picture of the card follows the mouse, and the real drag takes
+// over the moment the file is there, wherever the mouse is by then (over another program too). Let go
+// sooner and nothing is dropped. The file has to be whole first: handing over the path of one that's still
+// being made gives the other program an empty file, and while Electron's startDrag runs the main process
+// can't finish making it (its promises wait for the drag to end).
+let earlyDrag = null;
+function dragEarly(e, c, card) {
+  const src = dragPicture(c, card), ghost = h('div', 'dragghost'), d = { on: true, dropped: false };
+  if (src) { const pic = new Image(); pic.src = src; ghost.append(pic); }
+  ghost.append(h('span', 'spin'));
+  const follow = m => { ghost.style.transform = `translate(${m.clientX + 10}px, ${m.clientY + 10}px)`; };
+  const hide = () => { d.on = false; ghost.remove(); if (card) card.classList.remove('lifted'); };
+  const move = m => { if (!(m.buttons & 1)) up(); else follow(m); };
+  const swallow = k => { k.stopPropagation(); k.preventDefault(); };
+  const end = () => {
+    if (d.on) hide();
+    earlyDrag = null;
+    window.removeEventListener('pointermove', move, true);
+    window.removeEventListener('pointerup', up, true);
+    window.removeEventListener('pointercancel', up, true);
+    window.removeEventListener('keydown', key, true);
+    // letting go over a card isn't a click on it
+    window.addEventListener('click', swallow, true);
+    setTimeout(() => { window.removeEventListener('click', swallow, true); document.body.classList.remove('dragearly'); }, 0);
+  };
+  const up = () => { if (d.on) { d.dropped = true; libToast('Let go too soon. Getting it ready...'); } end(); };
+  const key = k => { if (k.key === 'Escape') { swallow(k); hide(); } }; // (the button is still down: up() ends it)
+  earlyDrag = d;
+  window.addEventListener('pointermove', move, true);
+  window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', up, true);
+  window.addEventListener('keydown', key, true);
+  document.body.classList.add('dragearly');
+  if (card) card.classList.add('lifted');
+  follow(e);
+  document.body.append(ghost);
+  T.dragPrepare(c.path).then(r => {
+    if (!d.on && !d.dropped) return; // Escape
+    if (d.on) end();
+    if (!r.ok) return libToast(r.error, 'err');
+    if (d.dropped) return libToast('Ready. Drag it again.');
+    startOut(c, r.out, card);
+  });
+}
 function dragOut(e, c) {
   e.preventDefault();
+  if (earlyDrag) return;
   stopPreview();
-  const file = needsMaking(c) ? T.dragReady(c.path) : c.path;
-  if (!file) {
-    libToast('Getting it ready... drag it again in a moment.');
-    T.dragPrepare(c.path).then(r => { if (r.ok) libToast('Ready. Drag it again.'); else libToast(r.error, 'err'); });
-    return;
-  }
-  // our own window shouldn't offer "Drop to edit" for it; the card lifts away while it's dragged
   const card = e.currentTarget && e.currentTarget.classList && e.currentTarget.classList.contains('clip') ? e.currentTarget : null;
+  const file = needsMaking(c) ? T.dragReady(c.path) : c.path;
+  if (file) startOut(c, file, card); else dragEarly(e, c, card);
+}
+function startOut(c, file, card) {
+  // our own window shouldn't offer "Drop to edit" for it; the card lifts away while it's dragged
   document.body.classList.add('dragout');
   if (card) card.classList.add('lifted');
   const done = () => { document.body.classList.remove('dragout'); if (card) card.classList.remove('lifted'); window.removeEventListener('pointermove', done); };
@@ -1754,12 +1800,14 @@ function openClip(c, el) {
 // menu: the card whose menu is open. It keeps playing until the menu closes (also with the mouse on
 // the menu), and no other card starts meanwhile (his report, Dec 20).
 const preview = { el: null, video: null, timer: null, menu: null };
+// how long the mouse rests on a card before it plays: crossing cards on the way somewhere starts nothing
+const HOVER_MS = 350;
 function schedulePreview(el, c) {
   clearTimeout(preview.timer);
-  if (L.hoverPlay === false || $('libgrid').classList.contains('scrolling')) return; // off: Settings > Hover previews
+  if (earlyDrag || L.hoverPlay === false || $('libgrid').classList.contains('scrolling')) return; // off: Settings > Hover previews
   if (!$('ctxmenu').hidden && preview.menu !== el) return;
   if (preview.el === el) return; // back on the card whose menu is open: it plays on, not from the start
-  preview.timer = setTimeout(() => startPreview(el, c), 120);
+  preview.timer = setTimeout(() => startPreview(el, c), HOVER_MS);
 }
 // the card under the mouse gets its preview without the mouse having to leave and come back
 // (after scrolling, and once a menu is dismissed)
@@ -1773,7 +1821,7 @@ function startPreview(el, c) {
   if (!el.isConnected || $('library').classList.contains('away')) return;
   if (!c.size) return; // an empty file (a recorder claiming the name) has nothing to play
   const vid = h('video');
-  vid.muted = !L.sound; vid.volume = listenVol * listenVol; vid.playsInline = true; vid.loop = true; vid.preload = 'auto';
+  vid.muted = !L.sound; vid.volume = 0; vid.playsInline = true; vid.loop = true; vid.preload = 'auto';
   // Big clips are read from the drive as they play; the first time, the first frame shows up
   // well before the rest is buffered, so the picture would stall and jump. Wait until the
   // browser says it can keep playing, and only show the video once it has really drawn a few
@@ -1783,6 +1831,7 @@ function startPreview(el, c) {
     vid.currentTime = trimOf(c) ? trimOf(c).a : 0; // every hover starts from the beginning (of the trim)
     vid.playbackRate = trimOf(c) ? trimOf(c).s : 1; // and plays at the clip's speed
   }, { once: true });
+  vid.addEventListener('play', () => riseSound(vid), { once: true }); // (also when the seek bar starts it)
   let started = false;
   const go = () => {
     if (started || preview.video !== vid || preview.dragging) return;
@@ -1811,18 +1860,57 @@ function startPreview(el, c) {
   };
   requestAnimationFrame(tick);
 }
-// Sound for the previews: off until the speaker on a card is clicked, then on for every card, and remembered.
-// As loud as the editor's own volume.
+// Sound for the previews: off at every start. The speaker on a card or beside Home's volume slider turns it on
+// for every card until the app closes. How loud is the slider's own setting, apart from the editor's volume.
+const cardGain = () => L.cardVol * L.cardVol;
+// the sound comes up over a moment, so a loud clip never starts at full strength
+function riseSound(vid) {
+  const t0 = performance.now();
+  clearInterval(vid._rise);
+  const step = () => {
+    const k = Math.min(1, (performance.now() - t0) / 400);
+    vid.volume = cardGain() * k;
+    if (k === 1 || preview.video !== vid) { clearInterval(vid._rise); vid._rise = 0; }
+  };
+  vid._rise = setInterval(step, 25);
+  step();
+}
+function showCardVol() {
+  setIco($('cardmute').firstElementChild, L.sound ? 'speaker' : 'speakerOff');
+  $('cardmute').title = L.sound ? 'Mute previews' : 'Unmute previews';
+  $('cardmute').setAttribute('aria-pressed', String(L.sound));
+  $('cardvol').value = Math.round(L.cardVol * 100);
+  $('cardsound').style.setProperty('--v', L.cardVol * 100 + '%');
+  $('cardsound').classList.toggle('off', !L.sound);
+}
+// all the way down mutes, anything above unmutes; the level kept is the last one that could be heard
+function setCardVol(v) {
+  if (v > 0) L.cardVol = v;
+  if (L.sound !== v > 0) setSound(v > 0);
+  else { saveLibPrefs(); showCardVol(); }
+  if (v <= 0) { $('cardvol').value = 0; $('cardsound').style.setProperty('--v', '0%'); }
+  if (preview.video && !preview.video._rise) preview.video.volume = cardGain();
+}
+$('cardmute').onclick = () => setSound(!L.sound);
+$('cardvol').oninput = () => setCardVol(Number($('cardvol').value) / 100);
+$('cardvol').addEventListener('pointerup', () => $('cardvol').blur()); // or Delete and Ctrl+C would stay with the slider
+$('cardsound').addEventListener('wheel', e => {
+  e.preventDefault();
+  setCardVol(Math.min(1, Math.max(0, Math.round(Number($('cardvol').value) - Math.sign(e.deltaY) * 5) / 100)));
+}, { passive: false });
 function showSound(b) {
   setIco(b.firstChild, L.sound ? 'speaker' : 'speakerOff');
   b.title = L.sound ? 'Mute' : 'Unmute';
   b.setAttribute('aria-pressed', String(!!L.sound));
 }
 function setSound(on) {
-  L.sound = on; saveLibPrefs();
+  L.sound = on;
+  saveLibPrefs();
+  showCardVol();
   for (const el of V.els.values()) showSound(el.querySelector('.csnd'));
-  if (preview.video) preview.video.muted = !on;
+  if (preview.video) { preview.video.muted = !on; if (on) riseSound(preview.video); }
 }
+showCardVol();
 // switching to a game or another window: the card left playing goes quiet
 window.addEventListener('blur', () => { if (preview.video) preview.video.muted = true; });
 window.addEventListener('focus', () => { if (preview.video) preview.video.muted = !L.sound; });
