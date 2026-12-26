@@ -790,10 +790,17 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
     cw = even(fx.crop.w * W); ch = even(fx.crop.h * H);
     cx = Math.max(0, Math.min(W - cw, Math.round(fx.crop.x * W))); cy = Math.max(0, Math.min(H - ch, Math.round(fx.crop.y * H)));
   }
-  const inputs = [...av1In(info.codec), '-ss', start.toFixed(6), '-t', length.toFixed(6), '-i', src];
-  let nIn = 1;
+  // the picture is read around long parts that are cut out: going through all of an hour for the two ends of it takes many minutes
+  const reads = [{ from: start, to: end }];
+  segs.forEach((g, i) => { const at = i ? segs[i - 1].c1 : start; if (!audioOnly && g.c0 - at > 10) { reads[reads.length - 1].to = at + 0.5; reads.push({ from: g.c0 - 1, to: end }); } });
+  const inputs = reads.flatMap(r => [...av1In(info.codec), '-ss', r.from.toFixed(6), '-t', (r.to - r.from).toFixed(6), '-i', src]);
+  let nIn = reads.length;
   const parts = [];
   let n = 0, cur = '[0:v]';
+  if (reads.length > 1) {
+    reads.forEach((r, i) => parts.push(`[${i}:v]setpts=PTS+${(r.from - start).toFixed(6)}/TB${i === reads.length - 1 ? ',tpad=stop_mode=clone:stop=1' : ''}[r${i}]`)); // (interleave keeps back the very last frame)
+    parts.push(`${reads.map((r, i) => `[r${i}]`).join('')}interleave=nb_inputs=${reads.length}[rall]`); cur = '[rall]';
+  }
   const next = () => `[v${n++}]`;
   const seen = l => l.end > O0 && l.start < O0 + outLen; // on the timeline
   const fadeOut = d => { d = Math.min(d, outLen); return `st=${f4(outLen - d)}:d=${f4(d)}`; }; // ends with the clip
@@ -3056,7 +3063,7 @@ function saveCombined(r) {
   all[r.id] = {
     id: r.id, name: cleanTitle(r.name) || null, made: had ? had.made : Date.now(), changed: Number(r.changed) || Date.now(), done: !!r.done,
     level: r.level === 'edit' ? 'edit' : 'trim', at: r.at | 0, t: Number(r.t) || 0,
-    items: r.items.filter(x => x && typeof x.path === 'string').slice(0, 50)
+    items: r.items.filter(x => x && typeof x.path === 'string').slice(0, 100) // (50 at most, and those that are missing)
       .map(x => ({ path: x.path, clip: x.clip || clipOf(x.path) || was.get(editKey(x.path)) || null, edit: x.edit || null, dur: Number(x.dur) || 0 })),
   };
   combined.save();
@@ -3291,14 +3298,6 @@ ipcMain.handle('fx-wave', wrap(async (_e, p, dur, buckets) => {
   if (!fxAllowed.has(editKey(p))) throw new Error('Not an added sound.');
   return { peaks: await waveform(p, dur, Math.max(50, Math.min(4000, buckets | 0)), [0]) };
 }));
-// copy files to the clipboard: clips, or files the app just made
-ipcMain.handle('copy-files', wrap(async (_e, list) => {
-  const tmp = path.resolve(copyDir()).toLowerCase() + path.sep;
-  const ok = (Array.isArray(list) ? list : []).filter(p => typeof p === 'string' && fs.existsSync(p) && (allowed(p) || state.outputs.has(p) || path.resolve(p).toLowerCase().startsWith(tmp)));
-  if (!ok.length) throw new Error("Those clips aren't there anymore.");
-  await copyFileToClipboard(ok.length === 1 ? ok[0] : ok);
-  return {};
-}));
 // Copy Video for clips as they're saved (cards): their trims, audio and names
 ipcMain.handle('copy-clips', wrap(async (_e, list) => {
   const outs = [];
@@ -3435,7 +3434,6 @@ ipcMain.on('drag-start', async (e, p, file, picture) => {
   e.sender.startDrag({ file, icon });
 });
 
-ipcMain.handle('qt-encoder', wrap(async () => ({ name: (await pickEncoder()).name })));
 ipcMain.handle('cancel', wrap(async () => {
   stopJob(state);
   return {};

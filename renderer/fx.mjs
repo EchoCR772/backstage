@@ -634,6 +634,7 @@ export function createFx(ctx) {
   edit.addEventListener('pointerdown', e => {
     if (e.button !== 0 || !Q.dur || Q.exporting) return;
     e.stopPropagation();
+    ctx.changedNow(); // (a change from just before is its own undo step, not a part of this drag)
     const p = norm(e);
     edit.setPointerCapture(e.pointerId);
     if (F.tool === 'crop') { cropDown(e, p); return; }
@@ -1785,6 +1786,7 @@ export function createFx(ctx) {
     const row = e.target.closest('.trow');
     if (!row || e.target.closest('.trk-h')) return;
     e.preventDefault();
+    ctx.changedNow();
     const b = e.target.closest('.trk-b'), g = e.target.dataset && e.target.dataset.g;
     const ptEl = e.target.dataset && e.target.dataset.pt !== undefined ? e.target : null;
     const was = Q.playing, v = clipOf(e.target); // clicking or dragging on the timeline while playing: it plays on afterwards
@@ -2512,9 +2514,11 @@ export function createFx(ctx) {
     $('etlrazor').classList.toggle('on', F.mode === 'razor');
     $('etlsnap').classList.toggle('on', F.snapOn);
   }
-  function renderAll() {
+  // still: only something around it changed. A box in Properties you're typing in stays then, or the next letters would be shortcuts.
+  function renderAll(still) {
     edit.dataset.key = ''; F.drawKey = '';
-    renderTracks(); renderProps(); renderTools(); renderAssets();
+    const at = document.activeElement, typing = still === true && !!at && /^(INPUT|TEXTAREA)$/.test(at.tagName) && $('qtfxprops').contains(at);
+    renderTracks(); if (!typing) renderProps(); renderTools(); renderAssets();
     $('qtstage').classList.toggle('cropping', F.tool === 'crop');
     if (F.tool !== 'draw') brushEl.hidden = true;
   }
@@ -2539,7 +2543,7 @@ export function createFx(ctx) {
     if ((k === 'delete' || k === 'backspace') && selFade()) { removeFade(selFade()); return true; }
     if ((k === 'delete' || k === 'backspace') && selected()) { remove(F.sel); return true; }
     if ((k === 'delete' || k === 'backspace') && selPart()) { removePart(); return true; }
-    if (k === 'delete' && F.st && F.sel === 'clip') { JN().takeOut(openView().x); return true; }
+    if ((k === 'delete' || k === 'backspace') && F.st && F.sel === 'clip') { JN().takeOut(openView().x); return true; }
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
     if (k === 'v') { setMode('select'); return true; }
     if (k === 'c') { setMode(F.mode === 'razor' ? 'select' : 'razor'); return true; }
@@ -2590,7 +2594,7 @@ export function createFx(ctx) {
     live: () => F.fx, carriedSounds: () => F.carry.sounds, stitch: () => F.st, seekAt, nudge, arrived, moving: () => !!F.moving,
     ends: last => { if (!F.st || !F.on) return false; seekAt(last ? F.st.total - F.st.off - 1 / (Q.fps || 30) : -F.st.off); return true; },
     moved: () => { syncStitch(); if (F.on && !F.drag) queueTracks(); }, // the trim or a sound changed
-    redraw: () => { if (F.on) { bump(); if (F.drag) queueTracks(); else renderAll(); } else { syncStitch(); F.drawKey = ''; } },
+    redraw: () => { if (F.on) { bump(); if (F.drag) queueTracks(); else renderAll(true); } else { syncStitch(); F.drawKey = ''; } },
     // where a clip dragged in would go: at the clips' ends, nearest to x (null: after the last one). Shows it, and gives
     // its number; with nothing given the mark goes.
     mark(x) {

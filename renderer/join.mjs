@@ -351,7 +351,6 @@ export function createJoin(ctx) {
   }
 
   // ---------- the strip ----------
-  const paths = () => [...new Set(J.items.map(x => x.clip.path))];
   // new strip, or one that's back: the open clip takes its place in it
   // begun: made from the clip that's open: undo can go back to only that clip
   function fill(items, open, begun, rec) {
@@ -432,7 +431,7 @@ export function createJoin(ctx) {
     end();
     const run = J.run;
     libToast(text, '', { text: 'Undo', run: () => {
-      if (J.run === run && Q.clip) fill(all, x && samePathR(x.clip.path, Q.clip.path) ? x : null, false, rec && { ...rec, body: '' });
+      if (J.run === run && Q.clip) fill(all, x && samePathR(x.clip.path, Q.clip.path) ? x : null, false, rec && (rec.done ? rec : { ...rec, body: '' }));
       else if (old) { saveDraft(old); renderGrid(false, true); libToast('The draft is back.'); } // (something else is open now)
     } });
   }

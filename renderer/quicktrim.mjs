@@ -337,7 +337,7 @@ function markSilent(list) {
 async function findSilent(gen, path) {
   const r = await T.qtSilent(path, Q.groups.flatMap(g => g.idx));
   if (gen !== Q.gen || !r.ok) return;
-  if (markSilent(r.silent)) { buildAudioRows(); FX.renderAll(); }
+  if (markSilent(r.silent)) { buildAudioRows(); FX.redraw(); }
 }
 window.qtFx = FX; // tests reach the effects through this
 // added sounds sit on the timeline (out): they play at their own speed wherever the clip is sped up
@@ -1074,6 +1074,7 @@ function dragTo(e) {
 }
 lane.addEventListener('pointerdown', e => {
   if (!Q.dur || e.button !== 0 || Q.exporting) return;
+  flushSave(); // (a change from just before is its own undo step)
   lane.setPointerCapture(e.pointerId);
   Q.wasPlaying = Q.playing;
   pause();
