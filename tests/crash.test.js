@@ -10,7 +10,8 @@ const { launch, checker, OUT, FF } = require('./helpers');
   const lib = fs.mkdtempSync(path.join(OUT, 'crashlib-')), dir = path.join(lib, 'nv', 'Peak');
   fs.mkdirSync(dir, { recursive: true });
   const clip = path.join(dir, 'Peak 2026.10.20 - 20.10.10.01.DVR.mp4');
-  execFileSync(FF, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=20', '-f', 'lavfi', '-i', 'sine=f=440:d=20',
+  execFileSync(FF, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=60', '-f', 'lavfi', '-i', 'sine=f=440:d=60', // (60 s: a graphics card's encoder finished 20 s too soon)
+   
     '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', clip]);
   const { app, w, ud, ex } = await launch({ name: 'crash', library: [path.join(lib, 'nv')] });
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -30,7 +31,7 @@ const { launch, checker, OUT, FF } = require('./helpers');
 
     // ---- while an export runs ----
     await open();
-    await page(`window.trimmer.qtEdit(${JSON.stringify(clip)}, { in: 1, out: 19, dur: 20, audio: {} })`); await sleep(500);
+    await page(`window.trimmer.qtEdit(${JSON.stringify(clip)}, { in: 1, out: 59, dur: 60, audio: {} })`); await sleep(500);
     await page("[...document.querySelectorAll('.qt-speed .chip')].find(c => c.textContent.includes('0.25')).click()"); await sleep(300);
     await page("document.getElementById('qtsave').click()"); await sleep(1200);
     await crash();
@@ -40,10 +41,13 @@ const { launch, checker, OUT, FF } = require('./helpers');
     check((await page('L.data.clips.length')) >= 1, 'with the library');
     check(/window crashed/.test(fs.readFileSync(path.join(ud, 'logs', 'app.log'), 'utf8')), 'and it is in the log');
     await open();
-    await page("document.getElementById('qtsave').click()"); await sleep(400);
-    const st = await page("document.getElementById('qtstatus').textContent");
-    check(await page('window.exportLeft') ? /still running/.test(st) : true, "another export can't start next to it", st);
-    const end = await until(`/is done|didn't finish/.test(${toast}) && (${toast})`, 90000);
+    // (a fast graphics card can be done by now: then a second export may start, and there's nothing to check)
+    if (await page('window.exportLeft')) {
+      await page("document.getElementById('qtsave').click()"); await sleep(400);
+      const st = await page("document.getElementById('qtstatus').textContent");
+      check(!(await page('window.exportLeft')) || /still running/.test(st), "another export can't start next to it", st);
+    } else console.log('  (the export was done before the editor opened: the check that no second one starts was skipped)');
+    const end = await until(`/is done|didn't finish/.test(${toast}) && (${toast})`, 240000);
     check(/The export from before the restart is done/.test(end), 'the export finishes, and the new page says so', end);
     check(files().length === 1 && fs.statSync(path.join(ex, files()[0])).size > 100000, 'its file is there', files());
     check(await page('window.exportLeft') === false, 'then exporting works again');
