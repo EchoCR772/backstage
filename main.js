@@ -882,16 +882,21 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   }
   // sound: the clip's tracks (each with its volume and points, retimed with the picture) and the added
   // sounds (on the timeline), mixed
-  const labels = [];
+  // (retimed, the sound is read a little further than the trim: atempo keeps back the last bit of what it gets, up to
+  // 0.2 s. Each part is given more than it needs and what comes out is cut to its exact length, or everything after it
+  // would be heard too early)
+  const labels = [], more = map.identity ? 0 : 0.4 * Math.max(1, ...segs.map(g => g.rate));
+  let nSound = 0;
+  if (more && list.some(s => !cuts[s.key])) { inputs.push('-ss', start.toFixed(6), '-t', (length + more).toFixed(6), '-i', src); nSound = nIn++; }
   list.forEach((s, i) => {
     const c = curveExpr(fx.vpts[s.key], start);
     const vol = c ? `volume='${f4(s.gain)}*(${c})':eval=frame` : `volume=${f4(s.gain)}`;
     const fmtA = `${IN_PLACE},aresample=48000,${info.audio[s.index] && info.audio[s.index].channels === 'mono' ? 'pan=stereo|c0=c0|c1=c0,' : ''}aformat=sample_fmts=fltp:channel_layouts=stereo`;
     const pieces = cuts[s.key];
-    if (!pieces) { parts.push(`[0:a:${s.index}]${fmtA},${vol}[a${i}]`); labels.push(`[a${i}]`); return; }
+    if (!pieces) { parts.push(`[${nSound}:a:${s.index}]${fmtA},${vol}[a${i}]`); labels.push(`[a${i}]`); return; }
     // a cut row: each piece read on its own from the clip and put where it sits on the timeline
     pieces.forEach((p, j) => {
-      const from = Math.max(start, p.at), to = Math.min(end, p.at + (p.to - p.from));
+      const from = Math.max(start, p.at), to = Math.min(end + more, p.at + (p.to - p.from));
       if (to <= from + 0.01) return;
       inputs.push('-ss', (p.from + from - p.at).toFixed(3), '-t', (to - from).toFixed(3), '-i', src);
       const pv = Math.abs(p.vol - 1) > 0.001 ? `,volume=${f4(p.vol)}` : '';
@@ -904,11 +909,12 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   if (!map.identity && labels.length) {
     const mixed = labels.length > 1 ? `amix=inputs=${labels.length}:duration=longest:normalize=0,` : '';
     const n = segs.length, outs = segs.map((_, j) => `[cs${j}]`), heard = outs.filter((_, j) => !segs[j].hold);
-    parts.push(`${labels.join('')}${mixed}apad=whole_dur=${f4(length)}${heard.length > 1 ? `,asplit=${heard.length}${heard.join('')}` : heard[0] || ',anullsink'}`);
+    parts.push(`${labels.join('')}${mixed}apad=whole_dur=${f4(length + more)}${heard.length > 1 ? `,asplit=${heard.length}${heard.join('')}` : heard[0] || ',anullsink'}`);
     segs.forEach((g, j) => {
-      if (g.hold) { parts.push(`aevalsrc=0|0:c=stereo:s=48000:d=${f4((g.c1 - g.c0) / g.rate)},aformat=sample_fmts=fltp:channel_layouts=stereo[ct${j}]`); return; }
-      const tempo = atempo(g.rate);
-      parts.push(`${outs[j]}atrim=start=${f4(g.c0 - start)}:end=${f4(g.c1 - start)},asetpts=PTS-STARTPTS${g.mute ? ',volume=0' : ''}${tempo.length ? ',' + tempo.join(',') : ''}[ct${j}]`);
+      const len = f6((g.c1 - g.c0) / g.rate);
+      if (g.hold) { parts.push(`aevalsrc=0|0:c=stereo:s=48000:d=${len},aformat=sample_fmts=fltp:channel_layouts=stereo[ct${j}]`); return; }
+      const tempo = atempo(g.rate), from = g.c0 - start, to = g.c1 - start;
+      parts.push(`${outs[j]}atrim=start=${f6(from)}:end=${f6(to + (tempo.length ? more : 0))},asetpts=PTS-STARTPTS${g.mute ? ',volume=0' : ''}${tempo.length ? `,${tempo.join(',')},apad=whole_dur=${len},atrim=end=${len},asetpts=PTS-STARTPTS` : ''}[ct${j}]`);
     });
     parts.push(`${segs.map((_, j) => `[ct${j}]`).join('')}${n > 1 ? `concat=n=${n}:v=0:a=1` : 'anull'}[ctime]`);
     labels.length = 0;

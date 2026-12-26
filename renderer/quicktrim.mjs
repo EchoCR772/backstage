@@ -49,6 +49,7 @@ const FX = createFx({
 const JN = createJoin({
   Q, goClip: (c, on) => goClip(c, on), play: t => play(t), pause: () => pause(), reader,
   outLen: () => { const m = FX.map(); return m.toOut(Q.tout) - m.toOut(Q.tin); },
+  atEnd: by => atEnd(Q.t, by),
   part: () => { const m = FX.map(), a = m.toOut(Q.tin), b = m.toOut(Q.tout); return b > a ? qclamp((m.toOut(Q.t) - a) / (b - a), 0, 1) : 0; },
   marks: () => { for (const el of VL.els.values()) JN.mark(el); },
   resized: () => fitPicture(), save: () => { if (!Q.hold) flushSave(); }, show: (e, t) => showEdit(e, t),
@@ -424,6 +425,7 @@ window.qtGamesChanged = () => {
     if (now) Object.assign(c, { game: now.game, gameName: now.gameName, picked: now.picked });
   }
   if (Q.clip) showHead();
+  JN.opened(); // (the tiles without a name show the game)
 };
 window.qtTitleChanged = (p, title) => {
   const t = findTab(p);
@@ -852,9 +854,11 @@ function playPicture(from) {
   Q.gaps = String(m.gaps.map(g => [g.c0, g.c1]));
   Q.player.play(clock, from, m.gaps, t => FX.map().holdAt(t));
 }
+// at the trim's end, or so close that playing on makes no sense. On a freeze there's still that to see
+const atEnd = (t, by) => t >= Q.tout - by && !FX.map().between(t, Q.tout).some(g => g.hold && (g.c1 - g.c0) / g.rate > by);
 async function play(from = Q.t) {
   if (!Q.player || !Q.dur) return;
-  if (from < Q.tin - 0.01 || from >= Q.tout - 0.03) from = Q.tin;
+  if (from < Q.tin - 0.01 || atEnd(from, 0.03)) from = Q.tin;
   Q.playing = true;
   Q.starting = true; // until the sound is scheduled, the clock holds at `from`
   for (const b of [$('qtplay'), $('etlplay'), $('fsplay')]) setIco(b.firstElementChild, 'pause');
@@ -995,7 +999,7 @@ $('fsseek').addEventListener('pointermove', e => { if (FS.drag) { Q.t = fsTimeAt
 for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) $('fsseek').addEventListener(ev, () => {
   if (!FS.drag) return;
   FS.drag = false;
-  if (FS.wasPlaying && Q.t < Q.tout - 0.05) play(Q.t); else seekTo(Q.t);
+  if (FS.wasPlaying && !atEnd(Q.t, 0.05)) play(Q.t); else seekTo(Q.t);
   fsWake();
 });
 $('fsvol').addEventListener('input', () => { listenVol = Number($('fsvol').value) / 100; listenMute = false; applyListen(); showListen(); });
@@ -1016,7 +1020,7 @@ function frame() {
     const t = clock();
     const left = Q.tout > t ? FX.map().toOut(Q.tout) - FX.map().toOut(t) : 0;
     if (JN.tick(left)) Q.t = Q.tout;
-    else if (t >= Q.tout - 0.005) { if (Q.loop) play(Q.tin); else { pause(); Q.t = Q.tout; } }
+    else if (t >= Q.tout - 0.005 && left <= 0.005) { if (Q.loop) play(Q.tin); else { pause(); Q.t = Q.tout; } }
     else Q.t = Math.max(Q.tin, t);
   }
   FX.frame(Q.t);

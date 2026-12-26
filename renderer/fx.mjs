@@ -251,11 +251,14 @@ export function createFx(ctx) {
     if (ctx.mapChanged) ctx.mapChanged(m);
     return true;
   }
+  // What lasts to the end of the video still does: a blur over all of it doesn't stop early once a part is slower.
   function ripple(old, m) {
+    const was = old.toOut(Q.tout), now = m.toOut(Q.tout);
     for (const l of F.fx.layers) {
       if (onV1(l)) continue;
-      const d = Math.max(0, m.toOut(old.toClip(l.start))) - l.start;
-      l.start += d; l.end += d;
+      const start = Math.max(0, m.toOut(old.toClip(l.start))), last = l.start < was && l.end > was - 0.02;
+      l.end = last ? Math.max(start + Math.min(0.1, l.end - l.start), l.end + now - was) : l.end + start - l.start;
+      l.start = start;
     }
     for (const x of F.fx.sounds) x.at = Math.max(0, m.toOut(old.toClip(x.at)));
     // sped up, starts can come closer than the lengths: later ones wait for the one before on their track
@@ -474,7 +477,7 @@ export function createFx(ctx) {
     for (const s of F.fx.sounds) if (s.pts && s.pts.length) m['s:' + s.id] = s.pts.map(([dt, v]) => [s.at + dt, v]);
     return m;
   }
-  const hasVisual = () => !!(F.fx.crop || F.carry.layers.length || F.fx.layers.some(l => !vHidden(l)) || F.fx.fades.vin || F.fx.fades.vout);
+  const hasVisual = () => !!(F.fx.crop || F.carry.layers.length || F.fx.layers.some(l => (l.type === 'cut' ? Math.min(l.end, Q.tout) - Math.max(l.start, Q.tin) > 0.01 : !vHidden(l))) || F.fx.fades.vin || F.fx.fades.vout);
   // draw every text/picture/shape/drawing at the export's size as a PNG main can burn in
   // (resolves to each layer's picture by its id: the editor may have moved on to another clip by then)
   async function rasterize(layers = F.fx.layers.slice(), o = out()) {

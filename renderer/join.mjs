@@ -20,9 +20,10 @@ export function createJoin(ctx) {
   const { Q, goClip, play, pause } = ctx;
   // items: [{ clip, edit (undefined: as saved with the clip, null: the whole clip) }]
   // cur: the one that's open; next: the one being opened
+  // run: counts the strips, so that a message's Undo knows whether its own is still there
   // rec: what it's saved as: { id, name, done (exported), body (what was saved last), lost (clips that are missing now) }
   const J = { items: [], cur: null, next: null, rec: null, wasRec: null, saving: 0, all: false, adding: false, pre: null, was: null, going: false, kept: new Map(), els: [], line: '',
-    hist: [], future: [], snap: null, quiet: false, at: null };
+    hist: [], future: [], snap: null, quiet: false, at: null, run: 0 };
   const entry = (clip, edit) => ({ clip, edit });
   const box = $('qtjoin');
   const tiles = h('div', 'qj-tiles'), sum = h('div', 'qj-sum'), add = h('button', 'qj-add'), playAll = h('button', 'qj-link');
@@ -33,7 +34,7 @@ export function createJoin(ctx) {
   sum.append(total, links);
   box.append(tiles, add, sum);
   $('etlclips').onclick = () => { const x = J.items.includes(J.last) ? J.last : J.items[0]; if (x) go(x); };
-  clear.title = 'Stop combining (nothing is deleted)';
+  clear.title = 'Stop combining (the clips stay)';
 
   const at = p => J.items.findIndex(x => samePathR(x.clip.path, p));
   const has = p => at(p) >= 0;
@@ -188,7 +189,9 @@ export function createJoin(ctx) {
   // stays with the half it starts in, and runs on from the first one over the second.
   function split(x, t) {
     const v = view(x, true);
-    if (J.items.length >= JOIN_MAX || !(t > v.in + 0.1 && t < v.out - 0.1)) return false;
+    // (what's left of each half, without what's cut out: right after a cut out part there can be nothing before it)
+    const left = (a, b) => v.m.between(a, b).reduce((n, g) => n + g.c1 - g.c0, 0);
+    if (J.items.length >= JOIN_MAX || !(left(v.in, t) > 0.1 && left(t, v.out) > 0.1)) return false;
     ctx.save();
     const o = v.m.toOut(t), start = l => (l.path !== undefined ? l.at : l.start), end = l => (l.path !== undefined ? l.at + l.to - l.from : l.end);
     mutate(() => {
@@ -356,7 +359,7 @@ export function createJoin(ctx) {
     if (J.saving) store(); // (the one that was here)
     ctx.save(); // (the open clip's last change is still its own)
     const before = begun ? ctx.before() : null;
-    J.items = items; J.rec = rec || null; J.was = null; J.all = J.adding = false; J.kept.clear();
+    J.items = items; J.rec = rec || null; J.was = null; J.all = J.adding = false; J.kept.clear(); J.run++;
     J.cur = Q.clip ? open || items[at(Q.clip.path)] || null : null;
     J.hist = before ? [{ before }] : []; J.future = []; J.snap = null;
     // changes from Edit that aren't saved yet come along, and stay unsaved with the clip itself
@@ -371,9 +374,35 @@ export function createJoin(ctx) {
     const once = r => r.items.filter((x, i) => r.items.findIndex(y => samePathR(y.path, x.path)) === i); // (one can be in it twice)
     const is = r => once(r).length === clips.length && once(r).every((x, i) => samePathR(x.path, clips[i].path));
     const r = drafts().filter(is).sort((a, b) => b.changed - a.changed)[0], open = r && resume(r);
-    if (open) { libToast('Picked up from Drafts.', '', { text: 'Start Over', run: () => { if (J.rec && J.rec.id === r.id) { forget(); again(clips); } } }); return open; }
+    if (open) { libToast('Picked up from Drafts.', '', { text: 'Start Over', run: () => { if (J.rec && J.rec.id === r.id && joined() && !Q.exporting) startOver(clips); } }); return open; }
     fill(clips.map(c => entry(c)));
     return clips[0];
+  }
+  // the draft goes and its clips start afresh; Undo brings it back as it was
+  async function startOver(clips) {
+    ctx.save(); // (the last change is still the old one's)
+    const old = letGo();
+    await again(clips);
+    const run = J.run, n = J.hist.length;
+    libToast('Started over.', '', { text: 'Undo', run: async () => {
+      if (Q.exporting) { saveDraft(old); return; }
+      if (J.run !== run || !Q.clip) { saveDraft(old); renderGrid(false, true); libToast('The draft is back.'); return; }
+      ctx.save();
+      if (J.hist.length === n) forget(); else store(); // (changed since: then it's a draft of its own)
+      end();
+      saveDraft(old);
+      if (!resume(old)) return;
+      const x = J.next;
+      J.next = null;
+      await goItem(x, old.t || 0);
+    } });
+  }
+  // the draft as it is now, which isn't one any more
+  function letGo() {
+    store(true);
+    const id = J.rec && !J.rec.done && J.rec.id, r = id && D.list.find(x => x.id === id);
+    forget();
+    return r || null;
   }
   // from the start: each clip as it's saved
   async function again(clips) {
@@ -390,18 +419,22 @@ export function createJoin(ctx) {
     const x = cur();
     if (x) ctx.save(); // (the last change was still the strip's)
     if (J.saving) store();
-    J.items = []; J.rec = null; J.cur = J.next = J.was = null; J.all = J.adding = false; J.kept.clear();
+    J.items = []; J.rec = null; J.cur = J.next = J.was = null; J.all = J.adding = false; J.kept.clear(); J.run++;
     J.hist = []; J.future = []; J.snap = null;
     if (x && x.edit !== undefined && Q.info) ctx.show(fresh(x.clip).edit || null);
     ctx.holding();
     render();
   }
-  // the same with a way back, when something was changed in it
+  // the same with a way back
   function endUndo(text) {
     ctx.save();
-    const x = cur(), all = J.items, rec = forget();
+    const x = cur(), all = J.items, rec = J.rec, old = letGo();
     end();
-    if (all.some(y => y.edit !== undefined)) libToast(text, '', { text: 'Undo', run: () => { if (!J.items.length && Q.clip) fill(all, x && samePathR(x.clip.path, Q.clip.path) ? x : null, false, rec && { ...rec, body: '' }); } });
+    const run = J.run;
+    libToast(text, '', { text: 'Undo', run: () => {
+      if (J.run === run && Q.clip) fill(all, x && samePathR(x.clip.path, Q.clip.path) ? x : null, false, rec && { ...rec, body: '' });
+      else if (old) { saveDraft(old); renderGrid(false, true); libToast('The draft is back.'); } // (something else is open now)
+    } });
   }
   function put(c) {
     if (has(c.path) || J.items.length >= JOIN_MAX) return;
@@ -456,7 +489,7 @@ export function createJoin(ctx) {
   function open(x) { J.all = false; go(x); }
 
   function tile(x, i) {
-    const c = x.clip, el = h('div', 'qj-tile'), n = h('b', '', String(i + 1)), name = h('span', 'qj-name', c.title || c.gameName || clipTitle(c)), len = h('span', 'qj-len');
+    const c = fresh(x.clip), el = h('div', 'qj-tile'), n = h('b', '', String(i + 1)), name = h('span', 'qj-name', c.title || c.gameName || clipTitle(c)), len = h('span', 'qj-len');
     const out = h('button', 'qj-x');
     el.tabIndex = 0;
     el.setAttribute('role', 'button');
@@ -531,7 +564,7 @@ export function createJoin(ctx) {
     if (J.all && Q.playing) { pause(); return; }
     J.all = true;
     const last = J.items[J.items.length - 1];
-    if (isOpen(last) && Q.t >= Q.tout - 0.05) advance(J.items[0]); else if (!on()) advance(J.items[0]); else play();
+    if (isOpen(last) && ctx.atEnd(0.05)) advance(J.items[0]); else if (!on()) advance(J.items[0]); else play();
   };
 
   function render() {
@@ -621,7 +654,14 @@ export function createJoin(ctx) {
       const old = J.items, rec = J.rec, me = entry(Q.clip), items = i ? [me, entry(c)] : [entry(c), me];
       if (old.length > 1) store();
       fill(items, me, true);
-      if (old.length > 1) libToast('Started a new one with this clip. The other one is in Drafts.', '', { text: 'Undo', run: () => { forget(); end(); fill(old, null, false, rec); } });
+      const run = J.run;
+      if (old.length > 1) libToast('Started a new one with this clip. The other one is in Drafts.', '', { text: 'Undo', run: () => {
+        if (J.run !== run || !Q.clip) return; // (something else is open now, and that one is in Drafts)
+        ctx.save();
+        if (J.hist.length === 1) forget(); else store(); // (changed since: then it's a draft of its own)
+        end();
+        fill(old, null, false, rec);
+      } });
       return true;
     }
     mutate(() => J.items.splice(i, 0, entry(c)));
