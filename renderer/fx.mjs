@@ -861,22 +861,90 @@ export function createFx(ctx) {
     if (r.ok && !r.cancelled) await addFile(r, pt);
     else if (!r.ok) ctx.status(r.error, 'err', 6000);
   }
-  async function addFile(r, pt) {
+  // t: where on the timeline a sound goes (else at the playhead)
+  async function addFile(r, pt, t) {
     if (r.kind === 'image') {
       const i = imageFor(r.url);
       await i.ready;
       const ar = i.naturalWidth ? i.naturalHeight / i.naturalWidth : 1;
       add({ id: uid(), type: 'image', ...whole(), name: r.name, file: r.file, url: r.url, ar, w: Math.min(0.4, 0.5 / (ar * aspect())), x: pt ? pt.x : 0.5, y: pt ? pt.y : 0.5 });
     } else if (r.kind === 'audio') {
-      const od = limit('a'), a0 = Math.max(lowest('a'), Math.min(phT(), od - 0.1));
+      const od = limit('a'), a0 = Math.max(lowest('a'), Math.min(t ?? phT(), od - 0.1));
       const s = { id: uid(), path: r.path, name: r.name, dur: r.dur, at: a0, from: 0, to: Math.min(r.dur, Math.max(0.1, od - a0)), vol: 1, mute: false, pts: [] };
       place(s);
       F.fx.sounds.push(s);
-      runsOn(s);
       F.sel = s.id; F.tool = null;
+      knowSound(r);
+      rehome(s); // (dropped over another of the combined clips: it's that one's)
+      if (!F.fx.sounds.includes(s)) { changed(); return; }
       await ctx.audioChanged();
       changed();
     }
+  }
+  // ---------- the sounds used lately (Audio tab): listen first, click to add ----------
+  // F.recent stays in the order it was in when the tab opened, so nothing moves under the mouse
+  F.recent = null;
+  const listen = { a: null, path: '' };
+  async function loadSounds() {
+    const r = await T.fxSounds();
+    F.recent = r.ok ? r.sounds : [];
+    if (F.tab === 'audio') renderAssets();
+  }
+  function knowSound(r) {
+    if (!F.recent || F.recent.some(x => x.path === r.path)) return;
+    F.recent.unshift({ path: r.path, name: r.name, dur: r.dur, url: r.url });
+    if (F.tab === 'audio') renderAssets();
+  }
+  async function addSound(x, t) {
+    stopListen();
+    const r = await T.fxFile(x.path);
+    if (r.ok) { await addFile(r, null, t); return; }
+    ctx.status(r.error, 'err', 6000);
+    F.recent = null; renderAssets();
+  }
+  const heard = () => (listen.a && !listen.a.paused ? listen.path : '');
+  function showHeard() {
+    for (const b of document.querySelectorAll('#qtassets .as-play')) {
+      const on = b.dataset.path === heard();
+      if (b.classList.contains('on') !== on) { b.classList.toggle('on', on); setIco(b.firstElementChild, on ? 'pause' : 'play'); }
+    }
+  }
+  function stopListen() { if (listen.a) { listen.a.pause(); listen.a = null; showHeard(); } }
+  function hear(x) {
+    if (heard() === x.path) { listen.a.pause(); showHeard(); return; }
+    ctx.pause();
+    if (!listen.a || listen.path !== x.path) {
+      stopListen();
+      const a = listen.a = new Audio(x.url);
+      listen.path = x.path;
+      a.onended = () => { if (listen.a === a) stopListen(); };
+    }
+    const a = listen.a;
+    a.volume = ctx.listenVolume();
+    a.play().then(showHeard, () => {
+      if (listen.a !== a || !a.error) return; // (stopped before it began)
+      stopListen();
+      ctx.status(`"${x.name}" can't be played here, but it can be added.`, null, 6000);
+    });
+    showHeard();
+  }
+  function recentRow(x, i) {
+    const r = h('div', 'as-snd'), p = h('button', 'as-play'), b = h('button', 'as-add');
+    p.append(icoSpan('play')); p.dataset.path = x.path; p.title = 'Listen';
+    p.onclick = () => hear(x);
+    b.append(h('span', 'as-name', x.name), h('span', 'as-len', fmtLen(x.dur)));
+    b.onclick = () => useAsset('snd:' + i);
+    r.append(p, b);
+    r.draggable = true;
+    r.addEventListener('dragstart', e => { e.dataTransfer.setData('application/x-ct-asset', 'snd:' + i); e.dataTransfer.effectAllowed = 'copy'; });
+    r.addEventListener('contextmenu', e => {
+      e.preventDefault(); e.stopPropagation();
+      openMenu(e.clientX, e.clientY, [
+        { icon: 'folder', text: 'Show in Folder', run: () => T.reveal(x.path) },
+        { icon: 'trash', text: 'Remove from List', run: async () => { if (listen.path === x.path) stopListen(); await T.fxSoundForget(x.path); F.recent = (F.recent || []).filter(y => y !== x); renderAssets(); } },
+      ]);
+    });
+    return r;
   }
   // a picture or a sound dropped on (or pasted into) the editor
   async function dropFile(path, x, y) {
@@ -1929,7 +1997,7 @@ export function createFx(ctx) {
   const HINTS = {
     text: 'Click to add at the playhead, or drag onto the timeline.',
     shapes: 'Click to add at the playhead, or drag onto the timeline. Pictures can also be dropped on the editor.',
-    audio: 'Or drop an audio file on the editor. Added sounds get their own tracks under the clip\'s sounds.',
+    audio: 'Click a sound to add it at the playhead, or drag it onto the timeline. Files can be dropped on the editor. Added sounds get their own tracks under the clip\'s sounds.',
     effects: 'Speed, zoom and blur are added at the playhead. Fades are half a second, picture and sound together; click one that\'s on for its settings.',
   };
   function useAsset(id, opt = {}) {
@@ -1938,6 +2006,7 @@ export function createFx(ctx) {
     if (k === 'text') addText(v, opt);
     else if (k === 'shape') addShape(v === 'rectf' ? 'rect' : v, v === 'rectf', opt);
     else if (k === 'file') pick(v);
+    else if (k === 'snd') { if (F.recent && F.recent[+v]) addSound(F.recent[+v], opt.t); }
     else if (k === 'fx') { if (v === 'speed') addSpeed(opt); else if (v === 'zoom') addZoom(opt); else if (v === 'blur') addBlur(opt); else tools[v](); }
     else if (k === 'fade') {
       // a fade (picture and sound together) is added and selected; one that's on is just selected,
@@ -1987,12 +2056,14 @@ export function createFx(ctx) {
   function pickTab(id) {
     if (id === F.tab && !F.panelOff) F.panelOff = true;
     else { F.tab = id; F.panelOff = false; lsSet('fxTab', id); }
+    F.recent = null; // the sounds are looked up again, the last one used first
     renderAssets();
     ctx.panelChanged();
   }
   function renderAssets() {
     renderTabs();
     const box = $('qtassets');
+    if (F.tab !== 'audio' || F.panelOff || !F.on) stopListen();
     if (!box || !F.on) return;
     $('qtclips').classList.toggle('tab-clips', F.tab === 'clips');
     $('qtclips').closest('.qt-box').classList.toggle('nopanel', !!F.panelOff);
@@ -2013,7 +2084,12 @@ export function createFx(ctx) {
       grid.append(b);
     }
     const tab = TABS.find(t => t[0] === F.tab);
-    box.replaceChildren(h('div', 'as-title', tab ? tab[1] : ''), grid, h('div', 'as-hint', HINTS[F.tab] || ''));
+    const top = box.scrollTop, list = h('div', 'as-snds');
+    if (F.tab === 'audio' && !F.recent) loadSounds();
+    if (F.tab === 'audio' && F.recent && F.recent.length) list.append(h('div', 'as-sub', 'Recent'), ...F.recent.map(recentRow));
+    box.replaceChildren(h('div', 'as-title', tab ? tab[1] : ''), grid, ...(list.firstChild ? [list] : []), h('div', 'as-hint', HINTS[F.tab] || ''));
+    box.scrollTop = top;
+    showHeard();
   }
 
   // ---------- side panel: the selected item's settings ----------
@@ -2294,6 +2370,7 @@ export function createFx(ctx) {
   }
 
   function frame(t) {
+    if (Q.playing && listen.a) stopListen();
     layout(t);
     if (F.on) { follow(t); positionPh(); }
   }
@@ -2330,6 +2407,7 @@ export function createFx(ctx) {
     needsPic: l => OVER.has(l.type),
     // the editor was left: other clips combined next start with all of them in view
     forget() { F.st = null; F.gv = null; F.fitAll = false; F.carry = { layers: [], sounds: [] }; F.carrySig = ''; F.songs = null; },
-    unload(many) { if (!many) resetThumbs(); F.sel = null; F.tool = null; F.drag = null; clearInk(); levels.replaceChildren(); edit.replaceChildren(); edit.dataset.key = ''; F.drawKey = ''; },
+    heard: () => heard(), // tests
+    unload(many) { stopListen(); if (!many) resetThumbs(); F.sel = null; F.tool = null; F.drag = null; clearInk(); levels.replaceChildren(); edit.replaceChildren(); edit.dataset.key = ''; F.drawKey = ''; },
   };
 }

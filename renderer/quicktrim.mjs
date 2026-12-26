@@ -34,6 +34,7 @@ const FX = createFx({
   // V1's edges move the trim: the picture follows the edge while it's dragged
   trimMove: t => { Q.t = t; if (Q.player) Q.player.show(t); },
   trimDone: which => { Q.t = which === 'in' ? Q.tin : Math.max(Q.tin, Q.tout - 1 / Q.fps); seekTo(Q.t); drawWave(); scheduleSave(); },
+  listenVolume: () => (listenMute ? 0 : listenVol),
   panelChanged: () => window.qtSideChanged(), // a sidebar tab folded the panel away or opened it
   silentOpen: () => !!Q.silentOpen, // the side panel's silent tracks are unfolded
   // the timeline's time changed (a speed part, the trim's speed): the sound follows it

@@ -61,6 +61,8 @@ contextBridge.exposeInMainWorld('trimmer', {
   fxPng: dataUrl => ipcRenderer.invoke('fx-png', dataUrl),
   fxPick: kind => ipcRenderer.invoke('fx-pick', kind),
   fxFile: p => ipcRenderer.invoke('fx-file', p),
+  fxSounds: () => ipcRenderer.invoke('fx-sounds'),
+  fxSoundForget: p => ipcRenderer.invoke('fx-sound-forget', p),
   fxAllow: list => ipcRenderer.invoke('fx-allow', list),
   fxWave: (p, dur, buckets) => ipcRenderer.invoke('fx-wave', p, dur, buckets),
   copyFiles: list => ipcRenderer.invoke('copy-files', list),

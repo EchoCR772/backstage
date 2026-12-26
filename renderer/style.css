@@ -896,6 +896,17 @@ button:focus-visible,.clip:focus-visible{outline:2px solid var(--focus);outline-
 .ta-caption .as-sample{font-weight:500;font-size:13px;text-shadow:0 2px 4px #000}
 .ta-callout .as-sample{font-weight:800;font-size:16px;color:#f0b232;-webkit-text-stroke:3px #000;paint-order:stroke fill}
 .ta-plain .as-sample{font-size:12.5px;color:#e2e1e4}
+.as-snds{margin-top:14px}
+.as-sub{font-size:12px;font-weight:600;color:var(--dim);margin:0 2px 6px}
+.as-snd{display:flex;align-items:center;height:36px;border-radius:8px}
+.as-snd:hover{background:#212024}
+.as-play,.as-add{border:0;background:none;color:#e2e1e4;font:inherit;cursor:pointer;height:100%}
+.as-play{flex:0 0 32px;display:grid;place-items:center;padding:0;border-radius:8px;color:var(--dim)}
+.as-play .ico{width:16px;height:16px}
+.as-play:hover,.as-play.on{color:#fff}
+.as-add{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:0 8px 0 2px;font-size:12.5px;text-align:left;border-radius:8px}
+.as-add .as-name{flex:1;min-width:0}
+.as-len{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
 .as-hint{margin-top:12px;font-size:12px;line-height:1.45;color:var(--dim)}
 /* the picture: a frame the crop's shape, the video moving inside it */
 .qt-stage{cursor:default}

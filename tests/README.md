@@ -28,6 +28,7 @@ screen too, without focus or sound, and leaves the clipboard alone.
 - `closing.test.js`: closing the app asks while a copy from a card is being made, clips are being made to fit, or an export from before a crash still runs; leaving the editor doesn't.
 - `library.test.js`: card controls, right-click menu, rename, NEW badges, folder filter and games sidebar, tabs (next clip, Ctrl+Tab, back/forward), settings overlay, scrolling with 64 clips, refreshes keep the cards.
 - `export.test.js`: smart cut (exact frame count, length, clean decode), names on exports/copies, named hard links, drag-ready files, Replace original (tracks, Discord info, dates, name).
+- `recentsounds.test.js`: the Audio tab's recent sounds (listed once added, listening without adding, a click or a drag adds one, gone files left out, Remove from List, kept after a restart, the first list from saved edits).
 - `effects.test.js`: Trim and Edit, the Edit timeline (tracks, trimming on V1, zoom), undo/redo, split/duplicate, the asset panel, Save Changes / Cancel, exports with effects and under a size.
 - `videoroom.test.js`: how much room the video gets by window width (1920, 1536, 1366, 1280): the sidebar and clip list go down to pictures only where it's tight, one click opens them, and your own choice is kept.
 - `leaving.test.js`: leaving a clip with back (mouse, arrow, Alt+Left) asks about unsaved changes in Edit, once; Trim saves as you go.

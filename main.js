@@ -3164,6 +3164,40 @@ ipcMain.handle('fx-png', wrap(async (_e, dataUrl) => {
 }));
 const IMG_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
 const SND_EXT = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'wma']);
+// The sounds added lately, newest first, so Edit's Audio tab can list them. The first time it starts with the
+// ones already in saved edits.
+const sounds = jsonStore('sounds.json');
+const SOUNDS_KEPT = 30, SOUNDS_SHOWN = 12;
+function soundList() {
+  const s = sounds.all();
+  if (!Array.isArray(s.list)) {
+    const seen = new Map();
+    for (const e of Object.values(allEdits()).reverse()) for (const x of (e && e.fx && e.fx.sounds) || []) {
+      if (x && typeof x.path === 'string' && !seen.has(editKey(x.path))) seen.set(editKey(x.path), { path: x.path, name: String(x.name || ''), dur: +x.dur || 0 });
+    }
+    s.list = [...seen.values()].slice(0, SOUNDS_KEPT);
+  }
+  return s.list;
+}
+function noteSound(x) {
+  const k = editKey(x.path);
+  sounds.all().list = [x, ...soundList().filter(y => editKey(y.path) !== k)].slice(0, SOUNDS_KEPT);
+  sounds.save();
+}
+ipcMain.handle('fx-sounds', wrap(async () => {
+  // (one that's gone, or on a drive that isn't there, is left out but not forgotten; a dead network drive isn't waited for)
+  const there = await Promise.all(soundList().map(x => Promise.race([
+    fs.promises.stat(x.path).then(st => st.isFile(), () => false), new Promise(r => setTimeout(() => r(false), 1500))])));
+  const list = soundList().filter((x, i) => there[i] && SND_EXT.has(path.extname(x.path).slice(1).toLowerCase())).slice(0, SOUNDS_SHOWN);
+  for (const x of list) fxAllowed.add(editKey(x.path));
+  return { sounds: list.map(x => ({ ...x, name: x.name || path.basename(x.path, path.extname(x.path)), url: pathToFileURL(x.path).href })) };
+}));
+ipcMain.handle('fx-sound-forget', wrap(async (_e, p) => {
+  const k = editKey(String(p || ''));
+  sounds.all().list = soundList().filter(y => editKey(y.path) !== k);
+  sounds.save();
+  return {};
+}));
 async function fxFileInfo(p) {
   const ext = path.extname(p).slice(1).toLowerCase();
   if (!fs.existsSync(p) || !fs.statSync(p).isFile()) throw new Error("That file isn't there.");
@@ -3177,7 +3211,9 @@ async function fxFileInfo(p) {
     const i = await ffInfo(p);
     if (!i.audio.length || !(i.duration > 0)) throw new Error('That file has no sound.');
     fxAllowed.add(editKey(p));
-    return { kind: 'audio', name: path.basename(p, path.extname(p)), path: p, dur: i.duration };
+    const s = { name: path.basename(p, path.extname(p)), path: p, dur: i.duration };
+    noteSound(s);
+    return { kind: 'audio', ...s, url: pathToFileURL(p).href };
   }
   throw new Error('Only pictures (png, jpg) and sounds (mp3, wav, m4a) can be added.');
 }
