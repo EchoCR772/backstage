@@ -46,7 +46,7 @@ const isEdited = c => !!(c.edited || c.edit);
 const kindHas = (c, k) => k === 'all' || (k === 'edited' ? isEdited(c) : k === 'fav' ? !!c.fav : c.type === k);
 // Discord's upload limit (Settings > Discord uploads, Oct 22, 2026 sizes): the size warnings and the
 // "Copy under" / "Export under" target follow it
-const DISCORD_TIERS = [[20, 'Free', 'Discord needs Nitro to send it'], [50, 'Nitro Basic', 'too big for Nitro Basic'], [1024, 'Nitro', 'too big for Discord even with Nitro']];
+const DISCORD_TIERS = [[20, 'Free', 'Discord needs Nitro to send it'], [50, 'Nitro Basic', 'too big for Nitro Basic'], [100, 'Boosted server', 'too big for a boosted server'], [1024, 'Nitro', 'too big for Discord even with Nitro']];
 const discordTier = () => DISCORD_TIERS.find(t => t[0] === L.discordLimit) || DISCORD_TIERS[0];
 const discordBytes = () => discordTier()[0] * 1048576;
 const discordSize = () => (discordTier()[0] >= 1024 ? discordTier()[0] / 1024 + ' GB' : discordTier()[0] + ' MB');
@@ -1494,7 +1494,7 @@ function refreshCard(el, c) {
   el.querySelector('.ctitle').textContent = clipTitle(c);
   el.querySelector('.ctitle').title = c.name;
   // an edited clip shows the size it will have when dragged, copied or exported
-  const tr = trimOf(c), sz = tr ? '≈ ' + fmtSize(estSize(c.size, tr.len, c.duration || (c.edit && c.edit.dur))) : fmtSize(c.size);
+  const sz = (trimOf(c) ? '≈ ' : '') + fmtSize(madeSize(c));
   const sub = [L.game === 'all' ? c.gameName : '', c.sub, sz].filter(Boolean).join('  ·  ');
   el.querySelector('.csub').textContent = sub;
   el.querySelector('.cfile').textContent = c.name;
@@ -1717,8 +1717,42 @@ async function copyClips(list) {
   const big = r.files.filter(f => f.size > discordBytes()).length;
   const what = list.length === 1 ? 'Copied' : `Copied ${list.length} clips`;
   const one = big === 1 && list.length === 1;
-  libToast(big ? `${what}. ${one ? `It's ${fmtSize(r.files[0].size)}: ` : `${big === 1 ? 'One of them is' : `${big} of them are`} over ${discordSize()}: `}${discordTier()[2].replace(/\bit\b/, one || big === 1 ? 'it' : 'them')}.` : `${what}. Paste into Discord with Ctrl+V.`);
+  libToast(big ? `${what}. ${one ? `It's ${fmtSize(r.files[0].size)}: ` : `${big === 1 ? 'One of them is' : `${big} of them are`} over ${discordSize()}: `}${discordTier()[2].replace(/\bit\b/, one || big === 1 ? 'it' : 'them')}.` : `${what}. Paste into Discord with Ctrl+V.`, null,
+    big ? { text: list.length === 1 ? 'Make It Fit' : 'Make Them Fit', run: () => fitClips(list), ms: 10000 } : null);
 }
+// Make It Fit / Copy under 20 MB: every clip under Discord's limit, made smaller only where it has to be. The
+// message shows how far along it is; whatever was copied before stays on the clipboard until they're all ready.
+let fitting = null;
+async function fitClips(list) {
+  if (!list.length) return;
+  const many = list.length > 1, job = fitting = { btn: null, text: '' }, t = $('libtoast');
+  job.show = p => {
+    job.text = `${p.of > 1 ? `Making them fit: ${p.at} of ${p.of}` : 'Making it fit'}... ${Math.round(p.p * 100)}% `;
+    if (job.btn && t.contains(job.btn)) t.firstChild.data = job.text;
+    else if (!t.classList.contains('show') || !job.btn) { libToast(job.text, null, { text: 'Cancel', run: () => T.fitCancel(), ms: 3600e3 }); job.btn = t.querySelector('.toastbtn'); }
+  };
+  const r = await T.fitClips(list.map(c => c.path), discordBytes());
+  if (fitting !== job) return; // another one took over
+  fitting = null;
+  if (r.cancelled) return;
+  if (!r.ok) return libToast(r.error, 'err');
+  const n = r.files.length, long = r.left.filter(x => x.long), bad = r.left.filter(x => !x.long);
+  const name = x => clipTitle(list.find(c => samePathR(c.path, x.path)));
+  if (!n) return libToast(bad.length ? bad[0].error : many ? `They're too long to fit in ${discordSize()}. Trim them shorter first.` : long[0].error, 'err');
+  const soft = r.files.filter(f => f.height && f.height <= 480).length;
+  const say = [
+    many ? `${r.waiting ? 'Ready:' : 'Copied'} ${n} clip${n > 1 ? 's' : ''} under ${discordSize()}.` : `${r.waiting ? 'Ready' : 'Copied'}. It's ${fmtSize(r.files[0].size)}.`,
+    soft && (n === 1 ? "It's long for that size, so it will look soft." : soft === 1 ? "One of them is long for that size, so it will look soft." : `${soft} of them are long for that size, so they will look soft.`),
+    long.length && (long.length === 1 ? `${name(long[0])} is too long to fit and was left out.` : `${long.length} are too long to fit and were left out.`),
+    bad.length && (bad.length === 1 ? `${name(bad[0])} couldn't be made.` : `${bad.length} couldn't be made.`),
+    n > 10 && 'Discord takes 10 files at a time.',
+    !r.waiting && 'Paste into Discord with Ctrl+V.',
+  ].filter(Boolean);
+  libToast(say.join(' '), null, r.waiting ? { text: 'Copy', run: async () => { const c = await T.copyMade(r.files.map(f => f.out)); libToast(c.ok ? 'Copied. Paste into Discord with Ctrl+V.' : c.error, c.ok ? '' : 'err'); }, ms: 60e3 } : { ms: say.length > 2 ? 9000 : 5000 });
+}
+T.onFitProgress(p => { if (fitting) fitting.show(p); });
+// how big a clip comes out as it's saved, about
+const madeSize = c => { const tr = trimOf(c); return tr ? estSize(c.size, tr.len, c.duration || (c.edit && c.edit.dur)) : c.size; };
 
 // Copy Audio from a card: the sound of its saved trim (rows' volumes, added sounds, speed), as the editor's Copy Audio makes it
 let copyingAudio = false;
@@ -2081,6 +2115,7 @@ function showMenu(x, y, c, el) {
   if (many) {
     openMenu(x, y, [
       { icon: 'copy', text: `Copy ${many.length} Videos`, run: () => copyClips(many) },
+      ...(many.some(x => madeSize(x) > discordBytes()) ? [{ icon: 'copy', text: `Copy each under ${discordSize()} (Discord)`, run: () => fitClips(many) }] : []),
       many.some(x => !x.fav) ? { icon: 'star', text: `Add ${many.length} to Favorites`, run: () => setFav(many, true) }
         : { icon: 'star', text: `Remove ${many.length} from Favorites`, run: () => setFav(many, false) },
       '-',
@@ -2090,6 +2125,7 @@ function showMenu(x, y, c, el) {
   }
   openMenu(x, y, [
     { icon: 'copy', text: 'Copy Video', run: () => copyClips([c]) },
+    ...(madeSize(c) > discordBytes() ? [{ icon: 'copy', text: `Copy under ${discordSize()} (Discord)`, run: () => fitClips([c]) }] : []),
     { icon: 'music', text: 'Copy Audio', run: () => copyAudio(c) },
     { icon: 'scissors', text: 'Edit', run: () => openClip(c, el) },
     { icon: 'edit', text: 'Rename', run: () => renameClip(c) },
@@ -2765,7 +2801,7 @@ async function renderSettings() {
   L.discordLimit = r.discordLimit;
   const dus = section('sharing', 'Discord uploads', 'The biggest file you can send on Discord. Copy under and Export under make the video fit it, and a copy that\'s too big says so.');
   const duc = h('div', 'setcard');
-  for (const [mb, name, note] of [[20, 'Free (20 MB)', 'Without Nitro.'], [50, 'Nitro Basic (50 MB)', ''], [1024, 'Nitro (1 GB)', 'Copy under only makes a smaller file when the clip is over 1 GB.']]) {
+  for (const [mb, name, note] of [[20, 'Free (20 MB)', 'Without Nitro.'], [50, 'Nitro Basic (50 MB)', 'Also anyone in a server at boost level 2.'], [100, 'Boosted server (100 MB)', 'Anyone in a server at boost level 3.'], [1024, 'Nitro (1 GB)', 'Copy under only makes a smaller file when the clip is over 1 GB.']]) {
     const row = h('button', 'setrow setopt' + (r.discordLimit === mb ? ' on' : ''));
     const t = h('div', 'settext'); t.append(h('div', 'setname', name));
     if (note) t.append(h('div', 'setpath wrap', note));

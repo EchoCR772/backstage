@@ -1,5 +1,5 @@
-// Discord upload limit (Dec 2026): Settings > Discord uploads picks Free (20 MB), Nitro Basic (50 MB) or
-// Nitro (1 GB, Oct 22, 2026). The editor's "Copy under" / "Export under" items, the size in the side
+// Discord upload limit (Dec 2026): Settings > Discord uploads picks Free (20 MB), Nitro Basic (50 MB), a boosted
+// server (100 MB) or Nitro (1 GB, Oct 22, 2026). The editor's "Copy under" / "Export under" items, the size in the side
 // panel (amber when over), the Copy warnings and the card copy toast follow it. Copy under gives the
 // plain copy when that already fits, and a big limit never makes an export bigger than a normal one.
 const path = require('path');
@@ -38,7 +38,7 @@ const MB = 1048576;
     // Settings
     await w.keyboard.press('Control+Comma'); await w.waitForTimeout(400);
     const rows = await w.$$eval('.setsec:has(h3:text-is("Discord uploads")) .setopt', els => els.map(e => e.querySelector('.setname').textContent + (e.classList.contains('on') ? '*' : '')));
-    check(JSON.stringify(rows) === JSON.stringify(['Free (20 MB)*', 'Nitro Basic (50 MB)', 'Nitro (1 GB)']), 'Settings > Discord uploads: three plans, Free by default', rows);
+    check(JSON.stringify(rows) === JSON.stringify(['Free (20 MB)*', 'Nitro Basic (50 MB)', 'Boosted server (100 MB)', 'Nitro (1 GB)']), 'Settings > Discord uploads: the limits, Free by default', rows);
     await w.keyboard.press('Escape'); await w.waitForTimeout(300);
 
     // free: the big clip is over

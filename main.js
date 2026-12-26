@@ -133,6 +133,7 @@ app.on('will-quit', () => {
   saveAll();
   // What ffmpeg was doing in the background (thumbnails, trims made ahead) stops with the app. Left running it kept
   // the processor busy, and an update installed on quitting couldn't replace ffmpeg.exe.
+  if (fitJob) stopJob(fitJob);
   for (const c of [...helpers, ...[...prepared.values()].flatMap(e => [...e.job.kids])]) { try { c.kill(); } catch (e) { /* ignore */ } }
   // an export goes on until it's done; the update then waits for the next time
   if (state.busy && updater) updater.autoInstallOnAppQuit = false;
@@ -151,6 +152,13 @@ async function copyFileToClipboard(p) {
     return;
   }
   clipboard.writeText(list.join('\n'));
+}
+
+// what's on the clipboard, enough to tell whether something else was copied since
+async function clipStamp() {
+  if (QUIET) return quietClip;
+  const files = IS_WIN ? await powershell("(Get-Clipboard -Format FileDropList).FullName -join '|'") : '';
+  try { return JSON.stringify([(await clipboard.read()).map(x => x.types), await clipboard.readText(), files]); } catch (e) { return String(files); }
 }
 
 // Path of a file copied in Explorer, or a path copied as text. Tries each source and
@@ -782,7 +790,7 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   let sized = false; // encoding to a bitrate that fits the target (else the normal quality settings)
   if (target && !audioOnly) {
     const fit = Math.floor(target * 8 / 1000 / outLen * 0.93 - (hasAudio ? 160 : 0));
-    if (fit < 150) throw new Error(`It's too long to fit in ${sizeName(target)}. Trim it shorter first.`);
+    if (fit < 150) throw Object.assign(new Error(`It's too long to fit in ${sizeName(target)}. Trim it shorter first.`), { tooLong: true });
     // a big limit (Nitro's 1 GB) that a normal export already fits: the normal export, checked after
     sized = fit < vk;
     vk = Math.min(vk, fit);
@@ -923,7 +931,7 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
       if (n === 1 && used.name !== 'libx264') used = { name: 'libx264', args: X264 };
       r = await runFfmpeg(build(used, vk), outLen, progress, job);
     }
-    return r;
+    return oh < ch ? { ...r, height: oh } : r;
   } finally { if (script) fs.rm(path.dirname(script), { recursive: true, force: true }, () => {}); }
 }
 
@@ -1159,6 +1167,69 @@ async function fileFor(src, o) {
   return { out: e.out, j };
 }
 
+// A clip (as saved, or as `o` says) under a size, for pasting into Discord: { out, size, fits, height }. The plain
+// copy when that already fits (same quality, made at once), only tried when it's cheap to make (no effects or
+// speed: the original or a smart cut) and likely fits. fits: it did; height: the picture's, when it was made smaller.
+const fitted = new Map(); // made before: what it was made from -> the result
+async function fitFor(src, target, { o = {}, job, progress }) {
+  const j = await savedJob(src, o), st = fs.statSync(src);
+  if (!(j.end > j.start)) throw new Error('Invalid start/end.');
+  if ((j.untouched || (!j.fx && j.speed === 1)) && st.size * (j.end - j.start) / (j.info.duration || 1) <= target) {
+    const { out, cancelled } = await fileFor(src, { ...o, job });
+    if (cancelled) return { cancelled: true };
+    const size = fs.statSync(out).size;
+    if (size <= target) { state.outputs.add(out); return { out, size, fits: true }; }
+  }
+  const key = exportKey({ path: src, start: j.start, end: j.end, sources: j.sources, title: j.title, fx: j.fx, speed: j.speed }) + `|${target}|${st.size}:${st.mtimeMs}`;
+  const old = fitted.get(key);
+  if (old && fs.existsSync(old.out)) return old;
+  const out = path.join(tempDir('copy'), outName(src, j.title) + '.mp4');
+  const r = await makeFile({ src, info: j.info, start: j.start, length: j.end - j.start, audioOnly: false, list: j.sources, out, progress, job, fx: j.fx, speed: j.speed, target, mark: await markFor(src, 'export') });
+  if (!r.ok) {
+    fs.rmSync(path.dirname(out), { recursive: true, force: true });
+    if (r.cancelled) return { cancelled: true };
+    throw new Error('Export failed: ' + r.err.join(' | '));
+  }
+  state.outputs.add(out);
+  const done = { out, size: fs.statSync(out).size, height: r.height };
+  fitted.set(key, done);
+  return done;
+}
+// Make Them Fit: clips from the cards as they're saved, each under `target`, one after another. They go on the
+// clipboard together once they're all ready, unless something else was copied meanwhile (`waiting`: they're
+// ready to be copied). One that can't be made is left out and named.
+let fitJob = null;
+async function fitClips(list, target) {
+  if (fitJob) stopJob(fitJob);
+  const job = fitJob = { child: null, kids: new Set(), making: null, cancelled: false };
+  const clips = (Array.isArray(list) ? list : []).filter(p => allowed(p) && fs.existsSync(p));
+  if (!clips.length) throw new Error("Those clips aren't there anymore.");
+  const files = [], left = [], before = await clipStamp();
+  for (const [i, src] of clips.entries()) {
+    let most = 0;
+    const progress = p => { most = Math.max(most, p); if (win && !win.isDestroyed()) win.webContents.send('fit-progress', { at: i + 1, of: clips.length, p: most }); };
+    progress(0);
+    try {
+      const r = await fitFor(src, target, { job, progress });
+      if (r.cancelled || job.cancelled) return { cancelled: true };
+      files.push(r);
+    } catch (e) {
+      if (job.cancelled) return { cancelled: true };
+      left.push({ path: src, long: !!e.tooLong, error: niceError(e) });
+    }
+  }
+  if (fitJob === job) fitJob = null;
+  const waiting = files.length > 0 && await clipStamp() !== before;
+  if (files.length && !waiting) await copyFileToClipboard(files.map(f => f.out));
+  return { files, left, waiting };
+}
+// a job stops: the ready-made trim it waits for and its own ffmpeg
+function stopJob(job) {
+  job.cancelled = true;
+  if (job.making) { job.making.job.cancelled = true; for (const c of job.making.job.kids) { try { c.kill(); } catch (e) { /* ignore */ } } }
+  for (const c of job.kids) { try { c.kill(); } catch (e) { /* ignore */ } }
+}
+
 async function qtExport(o) {
   const { path: src, as, dest } = o;
   if (!allowed(src) || !fs.existsSync(src)) throw new Error("That clip isn't there anymore.");
@@ -1174,18 +1245,13 @@ async function qtExport(o) {
     if (dest === 'clipboard') await copyFileToClipboard(out);
     return { out, size: fs.statSync(out).size, seconds: Math.round((Date.now() - t0) / 100) / 10 };
   }
-  // Copy under the Discord limit: the plain copy when it already fits (same quality, made at once). Only
-  // tried when it's cheap to make (no effects or speed: the original or a smart cut) and likely fits.
-  const pj = !audioOnly && target && (dest === 'clipboard' || dest === 'temp') ? await savedJob(src, o) : null;
-  if (pj && (pj.untouched || (!pj.fx && pj.speed === 1)) && fs.statSync(src).size * (pj.end - pj.start) / (pj.info.duration || 1) <= target) {
-    const { out, cancelled } = await fileFor(src, { ...o, job: state });
-    if (cancelled) return { cancelled: true };
-    const size = fs.statSync(out).size;
-    if (size <= target) {
-      state.outputs.add(out);
-      if (dest === 'clipboard') await copyFileToClipboard(out);
-      return { out, size, fits: true, seconds: Math.round((Date.now() - t0) / 100) / 10 };
-    }
+  const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
+  // Copy under the Discord limit
+  if (!audioOnly && target && (dest === 'clipboard' || dest === 'temp')) {
+    const r = await fitFor(src, target, { o, job: state, progress });
+    if (r.cancelled) return r;
+    if (dest === 'clipboard') await copyFileToClipboard(r.out);
+    return { ...r, seconds: Math.round((Date.now() - t0) / 100) / 10 };
   }
   const j = await savedJob(src, o);
   const { info, start, end, sources: list, title, fx, speed } = j;
@@ -1208,7 +1274,6 @@ async function qtExport(o) {
     if (used && (used.sounds || []).some(s => s && typeof s.path === 'string' && samePath(s.path, out))) throw new Error('That file is a sound used in this clip. Pick another name.');
   } else out = freeName(exportFolder(src), outName(src, title), ext);
 
-  const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
   // Over a file that's already there: made beside it and swapped in once it's done, so a cancelled or failed
   // export leaves the old file as it was
   const making = fs.existsSync(out) ? partFile(out, 'exporting', path.extname(out)) : out;
@@ -2922,9 +2987,16 @@ ipcMain.on('drag-start', async (e, p, file, picture) => {
 
 ipcMain.handle('qt-encoder', wrap(async () => ({ name: (await pickEncoder()).name })));
 ipcMain.handle('cancel', wrap(async () => {
-  state.cancelled = true;
-  if (state.making) { state.making.job.cancelled = true; for (const c of state.making.job.kids) { try { c.kill(); } catch (e) { /* ignore */ } } }
-  for (const c of state.kids) { try { c.kill(); } catch (e) { /* ignore */ } }
+  stopJob(state);
+  return {};
+}));
+ipcMain.handle('fit-clips', wrap((_e, list, target) => whileBusy(() => fitClips(list, Math.min(4e9, Math.max(1e6, Number(target) || 0))))));
+ipcMain.handle('fit-cancel', wrap(async () => { if (fitJob) stopJob(fitJob); return {}; }));
+// files made here, copied after all
+ipcMain.handle('copy-made', wrap(async (_e, list) => {
+  const outs = (Array.isArray(list) ? list : []).filter(p => state.outputs.has(p) && fs.existsSync(p));
+  if (!outs.length) throw new Error("Those copies aren't there anymore.");
+  await copyFileToClipboard(outs);
   return {};
 }));
 ipcMain.handle('reveal', wrap(async (_e, p) => {
@@ -3165,8 +3237,8 @@ ipcMain.handle('win', (_e, what) => {
   }
   return { zoom: wc.getZoomLevel(), fullscreen: win.isFullScreen() };
 });
-// Discord's upload limit in MB (Settings > Discord uploads): free 20, Nitro Basic 50, Nitro 1 GB (Oct 22, 2026)
-const DISCORD_LIMITS = [20, 50, 1024];
+// Discord's upload limit in MB (Settings > Discord uploads): free 20, Nitro Basic 50, a server at boost level 3 100, Nitro 1 GB (Oct 22, 2026)
+const DISCORD_LIMITS = [20, 50, 100, 1024];
 const discordLimit = () => { const v = readSettings().discordLimit; return DISCORD_LIMITS.includes(v) ? v : DISCORD_LIMITS[0]; };
 ipcMain.handle('settings-get', wrap(async () => {
   const s = readSettings();
