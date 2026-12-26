@@ -690,7 +690,7 @@ async function scanLibrary() {
   if (r.ok && L.data && mine !== L.mine) L.again = true;
   else if (r.ok) {
     // folder activity often changes nothing we show; then leave the cards alone instead of rebuilding them
-    const sig = JSON.stringify([r.folders, r.clips.map(c => [c.path, c.size, c.date, c.duration, c.game, c.gameName, c.title, c.fav, c.edit && c.edit.at, c.combined])]);
+    const sig = JSON.stringify([r.folders, r.clips.map(c => [c.path, c.size, c.date, c.duration, c.game, c.gameName, c.title, c.fav, c.edit && c.edit.at, c.combined, c.picked])]);
     if (!(L.data && sig === L.sig)) {
       const first = !L.data;
       L.sig = sig; L.data = r;
@@ -1174,14 +1174,17 @@ function closeGamePicker() {
   p.remove();
   document.querySelectorAll('.gpick.open').forEach(b => b.classList.remove('open'));
 }
-function openGamePicker(anchor) {
+// The games in a list to search and sort. From the button above Edit's clip list it filters that list.
+// change: { clips, x, y } picks a game for those clips instead (Change Game...)
+function openGamePicker(anchor, change) {
   if ($('gpicker')) { closeGamePicker(); return; }
   if (Date.now() - pickerShutAt < 400 || !L.data) return; // the click on its button that just closed it
   hideMenu(); hideTip();
-  const here = L.data.clips.filter(c => inFolders(c) && kindHas(c, L.kind));
+  const here = change ? L.data.clips : L.data.clips.filter(c => inFolders(c) && kindHas(c, L.kind));
+  const cur = change ? (change.clips.every(c => c.game === change.clips[0].game) ? change.clips[0].game : '') : L.game;
   const p = h('div', 'gpicker'); p.id = 'gpicker';
   const box = h('label', 'search');
-  const input = h('input'); input.type = 'text'; input.placeholder = 'Search games'; input.spellcheck = false;
+  const input = h('input'); input.type = 'text'; input.placeholder = change ? 'Search or type a game' : 'Search games'; input.spellcheck = false;
   box.append(icoSpan('search'), input);
   const sort = h('button', 'ibtn gpsort'); sort.id = 'gpsort'; sort.append(icoSpan('sort'));
   sort.dataset.tip = 'Sort';
@@ -1189,25 +1192,31 @@ function openGamePicker(anchor) {
   const list = h('div', 'gp-list');
   p.append(top, list);
   let hi = 0;
-  const choose = key => {
+  const choose = (key, name) => {
     closeGamePicker();
+    if (change) { changeGame(change.clips, key === 'auto' ? null : { name, key }); return; }
     if (key !== L.game) { L.game = key; saveLibPrefs(); renderSide(); renderGrid(true); if (window.qtListChanged) window.qtListChanged(); }
   };
   const mark = () => list.querySelectorAll('.gp-row').forEach((r, i) => { r.classList.toggle('hi', i === hi); if (i === hi) r.scrollIntoView({ block: 'nearest' }); });
   const fill = () => {
     const q = input.value;
     const rows = [];
-    const row = (key, name, count, av) => {
-      const r = h('div', 'gp-row' + (key === L.game ? ' on' : ''));
-      const txt = h('div', 'gtext'); txt.append(h('span', 'gname', name), h('span', 'gcount', `${count} clip${count === 1 ? '' : 's'}`));
+    const row = (key, name, count, av, label) => {
+      const r = h('div', 'gp-row' + (key === cur ? ' on' : ''));
+      const txt = h('div', 'gtext'); txt.append(h('span', 'gname', label || name), h('span', 'gcount', typeof count === 'string' ? count : `${count} clip${count === 1 ? '' : 's'}`));
       r.append(av, txt);
-      if (key === L.game) r.append(icoSpan('check'));
-      r.onclick = () => choose(key);
+      if (key === cur) r.append(icoSpan('check'));
+      r.onclick = () => choose(key, name);
       r.addEventListener('mousemove', () => { const i = rows.indexOf(r); if (i !== hi) { hi = i; mark(); } });
       rows.push(r);
     };
-    if (!q.trim()) row('all', 'All clips', here.length, iconAvatar('grid', '#1a191c'));
-    for (const g of sortGames(gamesOf(here)).filter(x => gameMatch(x, q))) row(g.key, g.name, g.count, avatar(g.name, g.latestPath));
+    if (!q.trim() && !change) row('all', 'All clips', here.length, iconAvatar('grid', '#1a191c'));
+    if (!q.trim() && change && change.clips.some(c => c.picked)) row('auto', '', change.clips.length > 1 ? 'What each clip came with' : 'What the clip came with', iconAvatar('undo', '#1a191c'), 'Automatic');
+    const games = sortGames(gamesOf(here));
+    for (const g of games.filter(x => gameMatch(x, q))) row(g.key, g.name, g.count, avatar(g.name, g.latestPath));
+    // a game that isn't in the library yet
+    const typed = q.replace(/\s+/g, ' ').trim();
+    if (change && typed && !games.some(g => g.name.toLowerCase() === typed.toLowerCase())) row('', typed, 'New game', iconAvatar('plus', '#1a191c'), `Use "${typed}"`);
     list.replaceChildren(...rows);
     if (!rows.length) list.append(h('div', 'gempty', 'No games match'));
     hi = Math.max(0, rows.findIndex(r => r.classList.contains('on')));
@@ -1223,13 +1232,13 @@ function openGamePicker(anchor) {
   });
   sort.onclick = e => { e.preventDefault(); e.stopPropagation(); gameSortMenu(sort, () => { fill(); input.focus(); }); };
   document.body.append(p);
-  const r = anchor.getBoundingClientRect();
+  const r = change ? { left: change.x, bottom: Math.max(42, Math.min(change.y, innerHeight - 440)) - 6, width: 0 } : anchor.getBoundingClientRect();
   const w = Math.max(r.width, 300);
   p.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
   p.style.top = (r.bottom + 6) + 'px';
   p.style.width = w + 'px';
-  p.style.maxHeight = Math.max(200, innerHeight - r.bottom - 22) + 'px';
-  anchor.classList.add('open');
+  p.style.maxHeight = Math.max(200, Math.min(change ? 420 : Infinity, innerHeight - r.bottom - 22)) + 'px';
+  if (anchor) anchor.classList.add('open');
   fill();
   input.focus();
   popIn(p);
@@ -1669,6 +1678,25 @@ async function setFav(list, on) {
   renderSide();
   renderGrid(false, true);
   if (window.qtListChanged) window.qtListChanged(true);
+}
+// Change Game...: the clips go under another game in the library (the files stay where they are); null = the clip's own
+async function changeGame(clips, game) {
+  const list = clips.filter(c => (game ? c.game !== game.key : c.picked));
+  if (!list.length) return;
+  await setGames(list.map(c => [c.path, game]), done => {
+    const n = done.length === 1 ? '1 clip' : `${done.length} clips`, one = L.data.clips.find(c => samePathR(c.path, done[0][0]));
+    libToast(game || done.length === 1 ? `${n} moved to ${game ? (one && one.gameName) || game.name : (one && one.gameName) || 'its own game'}` : `${n} back under their own games`, '',
+      { text: 'Undo', run: () => setGames(done) });
+  });
+}
+async function setGames(list, then) {
+  const r = await T.clipGame(list);
+  if (!r.ok) { libToast(r.error, 'err'); return; }
+  if (!r.done.length) return;
+  L.mine++;
+  await loadLibrary(); // (which game a name belongs to is worked out there)
+  if (window.qtGamesChanged) window.qtGamesChanged();
+  if (then) then(r.done);
 }
 const cardsFor = path => [...document.querySelectorAll('#libgrid .clip')].filter(el => samePathR(el._clip.path, path));
 
@@ -2328,6 +2356,7 @@ function showMenu(x, y, c, el) {
       { icon: 'join', text: `Combine ${many.length} Clips`, run: () => joinClips(inOrder()), disabled: many.length > JOIN_MAX },
       many.some(x => !x.fav) ? { icon: 'star', text: `Add ${many.length} to Favorites`, run: () => setFav(many, true) }
         : { icon: 'star', text: `Remove ${many.length} from Favorites`, run: () => setFav(many, false) },
+      { icon: 'gamepad', text: 'Change Game...', run: () => openGamePicker(null, { clips: many, x, y }) },
       '-',
       { icon: 'trash', text: `Delete ${many.length} Videos`, run: () => trashClips(many), cls: 'danger' },
     ], false, '', el);
@@ -2345,6 +2374,7 @@ function showMenu(x, y, c, el) {
     ...(combinedOf(c) ? [{ icon: 'join', text: 'Edit Combined Clips', run: () => openDraft(combinedOf(c)) }] : []),
     { icon: 'edit', text: 'Rename', run: () => renameClip(c) },
     { icon: 'star', text: c.fav ? 'Remove from Favorites' : 'Add to Favorites', run: () => setFav([c], !c.fav) },
+    ...(L.data && L.data.clips.some(z => samePathR(z.path, c.path)) ? [{ icon: 'gamepad', text: 'Change Game...', run: () => openGamePicker(null, { clips: [c], x, y }) }] : []),
     ...join,
     '-',
     { icon: 'folder', text: 'Show in Folder', run: () => T.libAction('reveal', c.path) },

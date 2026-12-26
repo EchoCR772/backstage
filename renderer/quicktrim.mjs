@@ -411,6 +411,14 @@ window.qtClipMoved = (from, to, move) => {
   if (Q.clip) move(Q.clip);
   if (Q.visible) { renderClipList(true, true); if (Q.clip && samePathR(Q.clip.path, to)) showHead(); }
 };
+// Change Game: the open clips take their game from the library again
+window.qtGamesChanged = () => {
+  for (const c of [Q.clip, ...Q.tabs.map(t => t.clip)]) {
+    const now = c && L.data && L.data.clips.find(x => samePathR(x.path, c.path));
+    if (now) Object.assign(c, { game: now.game, gameName: now.gameName, picked: now.picked });
+  }
+  if (Q.clip) showHead();
+};
 window.qtTitleChanged = (p, title) => {
   const t = findTab(p);
   if (t) t.clip.title = title;

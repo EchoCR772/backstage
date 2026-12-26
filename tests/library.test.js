@@ -19,7 +19,7 @@ const { launch, checker, bigLibrary } = require('./helpers');
     // right-click menu and rename
     await w.mouse.click(b.x, b.y, { button: 'right' }); await w.waitForTimeout(300);
     const menu = await w.$$eval('#ctxmenu button', els => els.map(e => e.innerText));
-    check(menu.join('|') === 'Copy Video|Copy Audio|Edit|Rename|Add to Favorites|Show in Folder|Delete', 'right-click menu', menu);
+    check(menu.join('|') === 'Copy Video|Copy Audio|Edit|Rename|Add to Favorites|Change Game...|Show in Folder|Delete', 'right-click menu', menu);
     await w.click('#ctxmenu >> text=Rename'); await w.waitForTimeout(300);
     await w.fill('.modal-in', 'Best clip'); await w.keyboard.press('Enter'); await w.waitForTimeout(800);
     check(await w.$eval('.clip >> nth=0', e => e.querySelector('.ctitle').textContent) === 'Best clip', 'rename from the menu');

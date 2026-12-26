@@ -599,6 +599,10 @@ const kept = jsonStore('kept.json');
 const favs = jsonStore('favorites.json');
 // Combined videos by their id: drafts, and what the exported ones were made of (done), so they can be changed again
 const combined = jsonStore('combined.json');
+// clips moved to another game with Change Game..., keyed like names.json: { name, key } (key: the game's in the
+// library when it's one of Discord's, for one that only its program name matches)
+const picked = jsonStore('gamepicks.json');
+const cleanPick = g => { const name = cleanTitle(g && g.name); return name ? { name, ...(/^app:\d+$/.test(g.key) ? { key: g.key } : {}) } : null; };
 const allPeople = () => people.all();
 // A clip's key for names.json and kept.json: Discord's info, else Encore's encore_id (0.9.36+; follows the
 // clip through renames, moves and Replace original), else its size and date
@@ -985,7 +989,8 @@ async function markTags(src, what) {
   const st = fs.statSync(src), { e } = await fileFacts(src, path.basename(src), st);
   const lib = (await libFolders()).find(f => !f.missing && inside(f.path, src));
   const parts = lib ? path.relative(lib.path, src).split(path.sep) : [];
-  const f = clipFacts(path.basename(src), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind);
+  // (a replaced original keeps the game it came with: one picked by hand stays with the clip, and can be taken back)
+  const f = clipFacts(path.basename(src), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind, what === 'replaced');
   return {
     backstage: f.kind === 'export' || f.kind === 'combined' ? 'export' : what, backstage_kind: f.type || '', backstage_origin: f.origin || '',
     backstage_game: f.rawGame && f.rawGame !== 'Other' ? f.rawGame : '', backstage_date: String(Math.round(f.date)),
@@ -1527,6 +1532,8 @@ async function qtReplace(o) {
   if (ka[oldKey] && newKey !== oldKey) { ka[newKey] = ka[oldKey]; if (!copied) delete ka[oldKey]; kept.save(); }
   const fa = favs.all();
   if (fa[oldKey] && newKey !== oldKey) { fa[newKey] = fa[oldKey]; if (!copied) delete fa[oldKey]; favs.save(); }
+  const pa = picked.all();
+  if (pa[oldKey] && newKey !== oldKey) { pa[newKey] = pa[oldKey]; if (!copied) delete pa[oldKey]; picked.save(); }
   if (at !== src) followFile(src, at);
   const ed = editFor(at), newDur = (await ffInfo(at)).duration || end - start;
   // (and the speed: Replace original only shortens the file)
@@ -1634,7 +1641,7 @@ async function keepFacts(p) {
   if (unread) throw new Error(UNREAD);
   const lib = (await libFolders()).find(f => !f.missing && inside(f.path, p));
   const parts = lib ? path.relative(lib.path, p).split(path.sep) : [];
-  const f = clipFacts(path.basename(p), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind);
+  const f = clipFacts(path.basename(p), st, e, parts.length > 1 ? parts[0] : null, lib && lib.kind, true);
   const all = kept.all(), key = nameKey(st, e.meta, e.tags);
   all[key] = { kind: f.kind, type: f.type, origin: f.origin, date: Math.round(f.date), ...(f.fromName ? { game: f.rawGame } : {}) };
   kept.save();
@@ -2318,7 +2325,8 @@ async function fileFacts(full, name, st) {
 
 // a clip's date, game, kind and recorder, from (in order) Discord's info, Backstage's and the recorder's
 // tags inside the file, what was kept when Backstage renamed it, the folder, the file name
-function clipFacts(name, st, e, folder, source) {
+// (asCame: without a game picked by hand)
+function clipFacts(name, st, e, folder, source, asCame) {
   const meta = e.meta || null, tags = e.tags || {}, k = kept.all()[nameKey(st, meta, tags)] || null;
   const base = name.replace(/_trim\d*(?=\.\w+$)/i, '');
   const nv = base.match(NV_DATE), dn = name.match(DISCORD_NAME);
@@ -2339,7 +2347,9 @@ function clipFacts(name, st, e, folder, source) {
   const exe = !tags.backstage_game && !(k && k.game) && tags.encore_game_exe ? tags.encore_game_exe : '';
   // (a kept game came from the old file name: it still counts as that, so a cut-short one still finds its full name)
   const ofName = k && k.game ? !tags.backstage_game && !tags.encore_game : !named && (folder === null || folder === undefined) && !!dn;
-  return { date, game, rawGame, exe, fromName: !(meta && meta.app) && ofName, ...c, origin, combined: c.kind === 'combined' ? tags.backstage_combined : null };
+  const by = !asCame && picked.all()[nameKey(st, meta, tags)]; // Change Game...
+  return { date, game, rawGame, exe, fromName: !(meta && meta.app) && ofName, ...c, origin, combined: c.kind === 'combined' ? tags.backstage_combined : null,
+    ...(by ? { game: by.name, rawGame: by.name, exe: '', fromName: false, picked: { key: by.key || '' } } : {}) };
 }
 const SOURCES = new Set(['discord', 'nvidia', 'encore']);
 
@@ -2366,7 +2376,7 @@ async function scanFolder(root, kind, out, progress, roots) {
       const f = clipFacts(d.name, st, e, folder, kind);
       out.push({
         path: full, root, url: pathToFileURL(full).href, name: d.name, sub, date: f.date, size: st.size, mtime: Math.round(st.mtimeMs),
-        source: kind, kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, combined: f.combined, gameName: f.game, rawGame: f.rawGame, exe: f.exe, fromName: f.fromName,
+        source: kind, kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, combined: f.combined, gameName: f.game, rawGame: f.rawGame, exe: f.exe, fromName: f.fromName, picked: f.picked,
         duration: e.error ? null : (e.duration || null), users: meta ? meta.users : [], edit: editFor(full),
         title: names.all()[key] || null, fav: !!favs.all()[key], id: unread || !st.size ? null : clipId(key, st), birth: st.birthtimeMs,
       });
@@ -2390,7 +2400,7 @@ function followGrowth(p, st, key) {
   const k = editKey(p), was = lastSeen.get(k);
   lastSeen.set(k, { key, size: st.size, birth: st.birthtimeMs });
   if (!was || was.key === key || !was.key.startsWith('s:') || was.birth !== st.birthtimeMs || st.size <= was.size) return;
-  for (const s of [names, kept, favs]) {
+  for (const s of [names, kept, favs, picked]) {
     const all = s.all();
     if (!(was.key in all)) continue;
     if (!(key in all)) all[key] = all[was.key];
@@ -2511,7 +2521,8 @@ async function scanLibrary() {
   };
   const games = new Map();
   for (const c of clipsOut) {
-    const key = keyOf(c.gameName, c.exe);
+    const key = c.picked && c.picked.key && idx && idx.size ? c.picked.key : keyOf(c.gameName, c.exe);
+    if (c.picked) c.picked = true;
     delete c.exe;
     let g = games.get(key);
     if (!g) { g = { key, names: new Map(), count: 0, size: 0, latest: 0, latestPath: null }; games.set(key, g); }
@@ -3060,7 +3071,7 @@ ipcMain.handle('space-putback', wrap(async (_e, id) => {
   const r = asides.get(id);
   if (!r || !fs.existsSync(heldFile(r))) throw new Error("That original isn't there anymore.");
   if (qtFiles.has(editKey(r.now))) throw new Error('That clip is open. Close it first.');
-  const all = names.all(), fa = favs.all(), nk = r.newKey;
+  const all = names.all(), fa = favs.all(), pa = picked.all(), nk = r.newKey;
   // the shorter clip as it was made (not one that was cut again since: that stays beside it)
   if (sizeAt(r.now) === r.newSize) {
     closeFd(r.now); dropPrepared(r.now);
@@ -3071,8 +3082,8 @@ ipcMain.handle('space-putback', wrap(async (_e, id) => {
   fs.mkdirSync(path.dirname(r.from), { recursive: true });
   const to = fs.existsSync(r.from) ? freeName(path.dirname(r.from), path.basename(r.from, path.extname(r.from)), path.extname(r.from)) : r.from;
   await swapIn(heldFile(r), to);
-  // a name or a star it was given since
-  if (nk && nk !== r.key) { if (all[nk]) { all[r.key] = all[nk]; names.save(); } if (fa[nk]) { fa[r.key] = fa[nk]; favs.save(); } }
+  // a name, a star or a game it was given since
+  if (nk && nk !== r.key) { if (pa[nk]) { pa[r.key] = pa[nk]; picked.save(); } if (all[nk]) { all[r.key] = all[nk]; names.save(); } if (fa[nk]) { fa[r.key] = fa[nk]; favs.save(); } }
   setEdit(to, r.edit);
   forgetAside(r);
   return { path: to };
@@ -3328,6 +3339,25 @@ ipcMain.handle('clip-fav', wrap(async (_e, paths, on) => {
   favs.save();
   return { paths: done, fav: !!on };
 }));
+// Change Game: [[path, { name, key } or null for the clip's own]]; returns the ones that changed, with what they had
+ipcMain.handle('clip-game', wrap(async (_e, list) => {
+  const all = picked.all(), done = [];
+  let busy = false;
+  for (const [p, g] of Array.isArray(list) ? list : []) {
+    if (!allowed(p) || !fs.existsSync(p)) continue;
+    const st = fs.statSync(p);
+    const { e, unread } = await fileFacts(p, path.basename(p), st);
+    if (unread) { busy = true; continue; }
+    const key = nameKey(st, e.meta, e.tags), to = cleanPick(g);
+    followGrowth(p, st, key);
+    done.push([p, all[key] || null]);
+    if (to) all[key] = to; else delete all[key];
+    dropPrepared(p); // (a copy made ahead says which game it is)
+  }
+  if (busy && !done.length) throw new Error(UNREAD);
+  picked.save();
+  return { done };
+}));
 ipcMain.handle('person-name', wrap(async (_e, id, name) => {
   if (!/^\d{5,25}$/.test(String(id))) throw new Error('Unknown person.');
   const all = people.all(), t = cleanTitle(name).slice(0, 40);
@@ -3408,7 +3438,7 @@ async function clipFor(p) {
   return {
     path: p, root: lib ? lib.path : null, url: pathToFileURL(p).href, name: path.basename(p), sub: '', date: f.date, size: st.size,
     source: lib ? lib.kind : 'file', kind: f.kind, type: f.type, edited: f.edited, origin: f.origin, combined: f.combined,
-    gameName: meta && meta.app ? cleanGame(meta.app) : f.fromName || f.game !== 'Other' ? f.game : lib ? '' : 'Opened file', game: '', duration: e.duration || null,
+    gameName: f.picked ? f.game : meta && meta.app ? cleanGame(meta.app) : f.fromName || f.game !== 'Other' ? f.game : lib ? '' : 'Opened file', game: '', duration: e.duration || null,
     users: meta ? meta.users : [], edit: editFor(p), title: names.all()[nameKey(st, meta, e.tags)] || null, fav: !!favs.all()[nameKey(st, meta, e.tags)], external: !lib,
   };
 }
