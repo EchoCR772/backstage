@@ -530,7 +530,9 @@ async function canLeave() {
   return !!v;
 }
 window.qtCanLeave = canLeave;
-window.qtDirty = () => dirty() || !!Q.exporting; // something to ask about before closing
+// closing the app also stops what the cards started, which leaving the editor doesn't
+window.qtCanClose = async () => await canLeave() && await mayStopMaking();
+window.qtDirty = () => dirty() || !!Q.exporting || !!making(); // something to ask about before closing
 // closing the window with unsaved changes asks too
 let closeOk = false;
 window.addEventListener('beforeunload', e => {
@@ -539,7 +541,7 @@ window.addEventListener('beforeunload', e => {
   else if (Q.unsaved && Q.lastSave) T.qtEditNow(Q.lastSave.clip.path, Q.lastSave.e);
   if (closeOk || !window.qtDirty()) return; // (through window so the tests can close the app)
   e.preventDefault(); e.returnValue = '';
-  canLeave().then(ok => { if (ok) { closeOk = true; window.close(); } });
+  window.qtCanClose().then(ok => { if (ok) { closeOk = true; window.close(); } });
 });
 // Settings > Saving edits changed while in Edit
 window.qtSaveModeChanged = async () => {

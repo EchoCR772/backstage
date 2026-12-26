@@ -91,10 +91,10 @@ async function main() {
     check(/Couldn't download the update/.test(await until(toast, 2000)), 'a download that fails says so', await toast());
     await app.evaluate(({ ipcMain }) => { global.installs = 0; global.answer = {}; ipcMain.removeHandler('update-install'); ipcMain.handle('update-install', () => { global.installs++; return global.answer; }); });
     await upd({ state: 'ready', version: '9.9.9', mode: 'ask' });
-    await w.evaluate(() => { window.leaveWas = window.qtCanLeave; window.qtCanLeave = async () => false; });
+    await w.evaluate(() => { window.leaveWas = window.qtCanClose; window.qtCanClose = async () => false; });
     await w.click('#updbtn'); await sleep(300);
     check(await app.evaluate(() => global.installs) === 0, "Restart to update waits while there's an unsaved edit to decide on");
-    await w.evaluate(() => { window.qtCanLeave = window.leaveWas; });
+    await w.evaluate(() => { window.qtCanClose = window.leaveWas; });
     await app.evaluate(() => { global.answer = { busy: true }; });
     await w.click('#updbtn');
     check(/export is still running/.test(await until(async () => /export/.test(await toast()) && toast(), 2000)), "and doesn't cut off an export", await toast());

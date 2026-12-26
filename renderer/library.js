@@ -137,7 +137,7 @@ async function checkUpdates() {
 }
 // The installer closes the app about a second after it starts, so everything is settled first
 async function installUpdate() {
-  if (window.qtCanLeave && !(await window.qtCanLeave())) return;
+  if (window.qtCanClose && !(await window.qtCanClose())) return;
   const r = await T.updateInstall();
   if (r && r.busy) libToast('An export is still running. Restart to update when it\'s done.');
 }
@@ -1848,12 +1848,38 @@ $('seljoin').onclick = () => joinClips(inOrder());
 $('seldel').onclick = () => trashClips(selected());
 $('selclear').onclick = clearSel;
 
+// What the cards started and closing the app would stop: a copy being made, clips being made to fit, an export from
+// before a crash. Asked about like an export in the editor (mayStop in quicktrim.mjs).
+let copying = 0;
+const making = () => (window.exportLeft ? 'export' : fitting || copying || copyingAudio ? 'copy' : null);
+let askingMaking = false; // one question at a time (the window's X pressed twice)
+async function mayStopMaking() {
+  for (const t = Date.now(); making() && Date.now() - t < 400;) await new Promise(r => setTimeout(r, 30)); // (a quick one gets a moment to finish)
+  const what = making();
+  if (!what) return true;
+  if (askingMaking) return false;
+  askingMaking = true;
+  const v = await choiceBox({
+    title: what === 'export' ? 'Stop the export?' : 'Stop copying?', focus: 0,
+    body: what === 'export' ? 'The export from before the restart is still running. Closing now stops it.' : "What you're copying isn't ready yet. Closing now stops it.",
+    buttons: [{ text: what === 'export' ? 'Keep Exporting' : 'Keep Copying', value: null }, { text: 'Stop and Close', value: 'stop', cls: 'danger' }],
+  });
+  askingMaking = false;
+  if (!v) return false;
+  if (fitting) T.fitCancel();
+  if (window.exportLeft || copyingAudio) T.cancel();
+  for (const t = Date.now(); (fitting || window.exportLeft || copyingAudio) && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
+  return true; // (Copy Video's ffmpeg stops with the app)
+}
+
 // Copy Video from cards: trims, audio changes and names are applied (made ahead when possible)
 async function copyClips(list) {
   if (!list.length) return;
   const edited = list.filter(c => c.edit).length;
   const slow = setTimeout(() => libToast(edited > 1 ? `Making ${edited} trimmed clips...` : 'Making the trimmed clip...'), 300);
+  copying++;
   const r = await T.copyClips(list.map(c => c.path));
+  copying--;
   clearTimeout(slow);
   if (!r.ok) return libToast(r.error, 'err');
   const big = r.files.filter(f => f.size > discordBytes()).length;
