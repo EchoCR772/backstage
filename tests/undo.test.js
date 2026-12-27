@@ -11,7 +11,9 @@ const { check, done } = checker('undo');
   fs.rmSync(path.dirname(root), { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   const src = path.join(gopLibrary()[0], 'Deadlock', 'Deadlock 2026.10.20 - 20.10.10.01.DVR.mp4');
-  const f = [0, 1, 2, 3, 4].map(i => { const p = path.join(dir, `Peak 2026.12.${20 - i} - 20.10.10.0${i}.DVR.mp4`); fs.copyFileSync(src, p); return p; });
+  // each copy its own date: Windows keeps the original's, and a name follows a clip by its size and date
+  const own = (p, i) => { const t = new Date(Date.UTC(2026, 10, 1, 12, 0, i)); fs.utimesSync(p, t, t); return p; };
+  const f = [0, 1, 2, 3, 4].map(i => { const p = path.join(dir, `Peak 2026.12.${20 - i} - 20.10.10.0${i}.DVR.mp4`); fs.copyFileSync(src, p); return own(p, i); });
   let run = await launch({ name: 'undo', library: [root] });
   let { app, w } = run;
   const shown = () => w.evaluate(() => L.list.map(c => c.path));
@@ -26,7 +28,7 @@ const { check, done } = checker('undo');
     check(!(await w.$('.modal-ov')) && !(await shown()).includes(f[0]) && here(0), 'one clip: no question, gone from the library, the file still there', [await shown(), here(0)]);
     check(/^Deleted Peak .*Undo$/.test(await say()), 'the message names it and has Undo', await say());
     // something else changes in the folder meanwhile: the library reads it again
-    fs.copyFileSync(src, path.join(dir, 'Peak 2026.12.01 - 10.10.10.09.DVR.mp4'));
+    own(path.join(dir, 'Peak 2026.12.01 - 10.10.10.09.DVR.mp4'), 9, fs.copyFileSync(src, path.join(dir, 'Peak 2026.12.01 - 10.10.10.09.DVR.mp4')));
     await w.waitForFunction(() => L.list.length === 5, null, { timeout: 12000 }).catch(() => {});
     check((await shown()).length === 5 && !(await shown()).includes(f[0]), 'it stays away when the library is read again', await shown());
     if (await say()) await w.click('#undotoast .toastbtn');
@@ -84,7 +86,7 @@ const { check, done } = checker('undo');
     await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500);
 
     // several clips, then one more: Ctrl+Z brings back the last delete, then the one before it
-    const many = [3, 4, 5, 6].map(i => { const p = path.join(dir, `Peak 2026.11.${20 - i} - 20.10.10.0${i}.DVR.mp4`); fs.copyFileSync(src, p); return p; });
+    const many = [3, 4, 5, 6].map(i => { const p = path.join(dir, `Peak 2026.11.${20 - i} - 20.10.10.0${i}.DVR.mp4`); fs.copyFileSync(src, p); return own(p, 10 + i); });
     await w.evaluate(() => { L.dirty = true; return loadLibrary(); });
     const all = await shown(), there = () => many.map(p => fs.existsSync(p)).join();
     await w.evaluate(ps => { L.sel = new Set(ps); showSel(); }, many.slice(0, 3)); await w.keyboard.press('Delete');
