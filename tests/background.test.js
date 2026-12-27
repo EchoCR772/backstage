@@ -44,6 +44,7 @@ const { launch, checker, OUT, FF, probe } = require('./helpers');
     check(await w.evaluate(() => L.data.clips.find(c => /10\.20/.test(c.name)).edit.in) > 4.5, 'a trim made meanwhile is saved');
     await w.keyboard.press('Escape'); await wait(300);
     check(await jobs() === 'goes', 'Esc leaves it alone', await jobs());
+    for (const t = Date.now(); !half().length && Date.now() - t < 20000;) await wait(100); // (its slowed sound is made first)
     check(!files().length && half().length === 1, 'the unfinished file has a name the library skips', [files(), half()]);
 
     // ---- on to other clips, without a question ----

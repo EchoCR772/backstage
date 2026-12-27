@@ -25,6 +25,7 @@ screen too, without focus or sound, and leaves the clipboard alone.
 ## Tests
 - `overlay.test.js`: the editor end to end (open, play, click-to-pause, keyboard and typed trims, frame keys, transport buttons, the playhead leaving the trim while paused, a row per person, mute, export video/audio with the confirmation, ready-made copy, menus, saved trim, rename from the title, card length, card copy).
 - `stopexport.test.js`: Cancel beside the percentage, and the question when leaving while a copy is being made (Home, the X, Back, another clip, closing the window): Keep Copying carries on, Stop and Leave leaves nothing behind.
+- `alongside.test.js`: exports in the background next to deleting several clips with Undo and Ctrl+Z, both messages at once, Free Up Space, and an export stopped while its slowed sound is made.
 - `background.test.js`: exports go on by themselves: the clip can be changed, other clips opened, copied and exported meanwhile, one export after another with its own trim, the button in the title bar and its list, the clip isn't deleted, replaced or renamed under it, closing the app asks. `SHOTS` as below.
 - `closing.test.js`: closing the app asks while a copy from a card is being made, clips are being made to fit, or an export from before a crash still runs; leaving the editor doesn't.
 - `library.test.js`: card controls, right-click menu, rename, NEW badges, folder filter and games sidebar, tabs (next clip, Ctrl+Tab, back/forward), settings overlay, scrolling with 64 clips, refreshes keep the cards.
