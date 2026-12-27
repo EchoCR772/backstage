@@ -813,7 +813,7 @@ function setSpeed(v) {
   Q.speed = v;
   renderSpeed();
   FX.syncMap(); // the sound follows, and what's added on the timeline keeps its place on the clip
-  if (Q.playing && !Q.session) Q.base = { t: at, p: performance.now() }; // no sound: the clock goes on from here
+  if (Q.playing && !hears()) Q.base = { t: at, p: performance.now() }; // no sound: the clock goes on from here
   scheduleSave();
 }
 
@@ -828,7 +828,7 @@ function setWatch(v, quiet) {
   Q.watch = v;
   if (window.ClipAudio) window.ClipAudio.setWatch(v);
   if (Q.session) Q.session.setRate(v);
-  else if (Q.playing) Q.base = { t: at, p: performance.now() };
+  if (Q.playing && !hears()) Q.base = { t: at, p: performance.now() };
   if (Q.player) Q.player.pace = v;
   for (const id of WATCH_BTNS) {
     const b = $(id);
@@ -846,10 +846,11 @@ for (const id of WATCH_BTNS) $(id).onclick = e => {
 };
 
 // ---------- playback ----------
+const hears = () => !!(Q.session && Q.session.playing);
 // with no sound playing, the picture keeps the timeline's time (speed parts included)
 const clock = () => {
   if (Q.starting) return Q.base.t;
-  if (Q.session && Q.session.playing) return Q.session.audible;
+  if (hears()) return Q.session.audible;
   const m = FX.map();
   return m.toClip(m.toOut(Q.base.t) + (performance.now() - Q.base.p) / 1000 * Q.watch);
 };
@@ -884,6 +885,13 @@ function pause() {
   if (Q.session) Q.session.pause();
   if (Q.player) Q.player.stop();
 }
+// the sound device is gone while it plays: the picture goes on without it, and the sound joins in when it's back
+window.addEventListener('clipaudio-lost', e => {
+  if (e.detail.session !== Q.session || !Q.playing) return;
+  Q.base = { t: e.detail.t, p: performance.now() };
+  status('No sound: your sound device stopped.', 'err', 5000);
+});
+window.addEventListener('clipaudio-back', e => { if (e.detail.session === Q.session && Q.playing && !Q.starting) Q.session.play(clock()); });
 const toggle = () => (Q.playing ? pause() : play());
 $('qtplay').onclick = toggle;
 $('etlplay').onclick = toggle;
@@ -1603,6 +1611,9 @@ async function exportAs(as, dest, target, soundboard) {
   if (!Q.loaded || !Q.info || Q.exporting || (!file && leftRunning())) return;
   if (D.job && !file) { status('A draft is still being made. Try again in a moment.', '', 5000); return; } // (from its card)
   if (!file) pause();
+  const gone = JN.missing();
+  if (gone && !(await missingBox(gone, JN.count(), !file))) return;
+  if (!Q.loaded || Q.exporting) return; // (while it asked)
   const joined = JN.on() ? JN.items() : null; // the strip's clips as one video, or this clip
   Q.exporting = file ? 'export' : 'copy'; // (before anything is waited for: a double-click made two files)
   $('qt').classList.add('busy');

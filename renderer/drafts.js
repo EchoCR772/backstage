@@ -194,13 +194,15 @@ async function exportDraft(r, n, target) {
   if (x.ok && !x.cancelled) draftMade(r.id, was);
   exportEnded(x, draftName(r));
 }
+// clips of it that aren't there now would be left out: asks first
+const missingBox = (gone, n, copy) => confirmBox({ title: gone > 1 ? `${gone} clips are missing` : 'A clip is missing', body: `Go on with the other ${n}?`, ok: copy ? 'Copy' : 'Export', danger: false });
 async function makeDraft(r, dest, target) {
   const file = dest !== 'clipboard';
   if (D.job && !file) { libToast('Another one is still being made.', 'err'); return; }
   if (window.exportLeft && !file) { libToast('The export from before the restart is still running. Try again in a moment.', 'err'); return; }
   const gone = draftClips(r).filter(c => !c).length, n = r.items.length - gone;
   if (n < 2) { openDraft(r); return; } // (says so)
-  if (gone && !(await confirmBox({ title: gone > 1 ? `${gone} clips are missing` : 'A clip is missing', body: `Go on with the other ${n}?`, ok: dest === 'clipboard' ? 'Copy' : 'Export', danger: false }))) return;
+  if (gone && !(await missingBox(gone, n, dest === 'clipboard'))) return;
   if (file) return exportDraft(r, n, target);
   const job = D.job = { p: 0 }, t = $('libtoast');
   const text = () => `Combining ${n} clips... ${Math.round(job.p * 100)}% `;

@@ -114,4 +114,21 @@ async function cut({ src, info, start, end, p, out, work, run, headArgs, audio, 
     '-map', '0:v:0', ...audio.maps, '-c:v', 'copy', ...audio.args, ...(extra.includes('-movflags') ? extra : [...extra, '-movflags', '+faststart']), out], length);
 }
 
-module.exports = { plan, cut, codec };
+// when each picture of the video is shown, in seconds, in order (null: it can't be read)
+async function frameTimes(file) {
+  let fd;
+  try {
+    const mb = await mediabunny();
+    fd = fs.openSync(file, 'r');
+    const v = await inputOf(mb, fd).getPrimaryVideoTrack();
+    if (!v) return null;
+    const times = [];
+    for await (const q of new mb.EncodedPacketSink(v).packets(undefined, undefined, { metadataOnly: true })) {
+      times.push(q.timestamp);
+      if (times.length % 2000 === 0) await new Promise(setImmediate); // (as in plan)
+    }
+    return times.sort((x, y) => x - y);
+  } catch (e) { return null; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) { /* ignore */ } } }
+}
+
+module.exports = { plan, cut, codec, frameTimes };

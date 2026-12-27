@@ -791,6 +791,8 @@ export function createJoin(ctx) {
     take: c => take(cur() && samePathR(Q.clip.path, c.path) ? cur() : J.items[at(c.path)]),
     // the open clip with another one after it
     beside: c => { const me = entry(Q.clip); fill([me, entry(fresh(c))], me, true); },
+    // how many of its clips aren't there now (they're left out of what's made)
+    missing: () => (joined() && J.rec ? J.rec.lost.length : 0),
     count: () => J.items.length, items: () => J.items.map(x => x.clip.path), adding: () => J.adding, shown,
     // a draft (or an exported one) opens: the clip to open first, null when too many of its clips are missing
     resume, placed: () => { J.at = J.next = null; },

@@ -25,6 +25,12 @@ function getCtx() {
   }
   return ctx;
 }
+// The sound device can go (unplugged, its driver stuck). Its clock stands still then, and the picture that follows it
+// would too: the session that's playing notices, says so (clipaudio-lost: the picture goes on without sound) and says
+// when it's back (clipaudio-back).
+const LOOK = 300;         // ms between two looks, and the third without a change means it's gone
+const WAKE = 1500;        // ms it gets to start
+let dead = false;
 let watch = 1;            // how fast it's watched: only what you see and hear, never the export
 function setWatch(v) { watch = v; }
 function setListen(v) {
@@ -52,6 +58,7 @@ class Session {
     this.opos = 0;             // timeline time at startCtx (or the paused position)
     this.startCtx = 0;
     this.gen = 0;              // bumped on every stop so stale decode loops quit
+    this.ask = 0;              // bumped on every play and pause: starting the device can take a while
     this.nodes = new Set();
     this.closed = false;
     // The timeline's time (TimeMap): the clip's own sound follows it (sped up or slowed down with its
@@ -162,7 +169,14 @@ class Session {
   async play(pos, videoLag = 0) {
     if (this.closed) return;
     if (this.playing && Math.abs(this.audible - pos) < 0.03) return; // already there
-    if (this.ctx.state !== 'running') await this.ctx.resume();
+    const ask = ++this.ask;
+    if (!dead && this.ctx.state !== 'running') {
+      dead = !(await Promise.race([this.ctx.resume().then(() => true, () => false), sleep(WAKE).then(() => false)]));
+      if (ask !== this.ask) return; // paused, or played from somewhere else meanwhile
+      if (dead) this.say('clipaudio-lost', pos);
+    }
+    this.look();
+    if (dead) { this.playing = false; this.halt(); return; }
     this.halt();
     this.lat = this.latency;
     const skip = (LEAD + this.lat - videoLag) * this.rate;
@@ -173,10 +187,32 @@ class Session {
     for (const t of this.tracks.values()) this.pump(t, gen);
   }
   pause() {
+    this.ask++;
+    clearInterval(this.eye);
     if (!this.playing) return;
     this.opos = this.otime - this.lat * this.rate;
     this.playing = false;
     this.halt();
+  }
+  say(what, t) { window.dispatchEvent(new CustomEvent(what, { detail: { session: this, t } })); }
+  // while it plays (or would): does the device's clock still go?
+  look() {
+    clearInterval(this.eye);
+    let at = this.ctx.currentTime, still = 0;
+    this.eye = setInterval(() => {
+      const goes = this.ctx.currentTime !== at;
+      at = this.ctx.currentTime;
+      still = goes ? 0 : still + 1;
+      if (goes) { dead = false; if (!this.playing) this.say('clipaudio-back'); return; }
+      if (this.playing && still >= 3) {
+        const t = this.audible;
+        dead = true;
+        this.playing = false;
+        this.halt();
+        this.say('clipaudio-lost', t);
+      }
+      if (this.ctx.state !== 'running') this.ctx.resume().catch(() => { /* asked again */ });
+    }, LOOK);
   }
   seek(pos) { if (this.playing) this.play(pos); else this.opos = this.map.toOut(pos); }
   halt() {
@@ -257,8 +293,7 @@ class Session {
 
   close() {
     this.closed = true;
-    this.playing = false;
-    this.halt();
+    this.pause();
     try { this.master.disconnect(); } catch (e) { /* ignore */ }
     for (const i of this.inputs) { try { i.dispose(); } catch (e) { /* ignore */ } }
   }

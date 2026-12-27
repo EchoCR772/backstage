@@ -277,7 +277,7 @@ async function probeVideo(file) {
     height: res ? +res[side ? 1 : 2] : null,
     turned: !!turned,
     fps: Math.round(fps * 1000) / 1000,
-    topFps: topRate(fps, video),
+    topFps: await steadyRate(file, fps, video) || topRate(fps, video),
     duration,
     size: fs.statSync(file).size,
     audio,
@@ -298,6 +298,25 @@ function topRate(fps, line) {
   if (!fps || !(tbr > fps)) return fps;
   const top = tbr <= 60 || tbr <= fps * 1.25 ? tbr : fps > 60 ? fps : fps > 30 ? 60 : fps > 15 ? 30 : fps;
   return Math.round(top * 1000) / 1000;
+}
+
+// A video of clips with different frame rates (a combined one): neither the average nor ffmpeg's guess is the rate of
+// its fastest part. That's looked up in the frame times: the shortest step that's kept for a while (single short ones
+// don't count, a recording's times can jump about). null: not such a video, or nothing steady in it.
+async function steadyRate(file, fps, line) {
+  const m = line.match(/([\d.]+)(k?)\s*tbr/), tbr = m ? parseFloat(m[1]) * (m[2] ? 1000 : 1) : 0;
+  if (!(tbr && (tbr < fps * 0.97 || (fps > 60 && tbr > fps * 1.25)))) return null;
+  const times = await smartcut.frameTimes(file);
+  if (!times) return null;
+  const steps = times.slice(1).map((t, i) => t - times[i]), RUN = 15;
+  let best = null;
+  for (let i = 0; i + RUN <= steps.length; i++) {
+    let sum = 0, lo = Infinity, hi = 0;
+    for (let k = i; k < i + RUN; k++) { const d = steps[k]; sum += d; if (d < lo) lo = d; if (d > hi) hi = d; }
+    if (hi - lo < 0.0008 && (best === null || sum / RUN < best)) best = sum / RUN;
+  }
+  const top = best && Math.round(1000 / best) / 1000;
+  return top && top <= 480 && top >= fps * 0.99 ? (Math.abs(top - Math.round(top)) < 0.02 ? Math.round(top) : top) : null;
 }
 
 // A track can start later than the video (someone who joined the call halfway) or have a gap. Mixing and raw
@@ -890,42 +909,62 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
   }
   // sound: the clip's tracks (each with its volume and points, retimed with the picture) and the added
   // sounds (on the timeline), mixed
-  // (retimed, the sound is read a little further than the trim: atempo keeps back the last bit of what it gets, up to
-  // 0.2 s. Each part is given more than it needs and what comes out is cut to its exact length, or everything after it
-  // would be heard too early)
-  const labels = [], more = map.identity ? 0 : 0.4 * Math.max(1, ...segs.map(g => g.rate));
-  let nSound = 0;
-  if (more && list.some(s => !cuts[s.key])) { inputs.push('-ss', start.toFixed(6), '-t', (length + more).toFixed(6), '-i', src); nSound = nIn++; }
-  list.forEach((s, i) => {
-    const c = curveExpr(fx.vpts[s.key], start);
-    const vol = c ? `volume='${f4(s.gain)}*(${c})':eval=frame` : `volume=${f4(s.gain)}`;
-    const fmtA = `${IN_PLACE},aresample=48000,${info.audio[s.index] && info.audio[s.index].channels === 'mono' ? 'pan=stereo|c0=c0|c1=c0,' : ''}aformat=sample_fmts=fltp:channel_layouts=stereo`;
-    const pieces = cuts[s.key];
-    if (!pieces) { parts.push(`[${nSound}:a:${s.index}]${fmtA},${vol}[a${i}]`); labels.push(`[a${i}]`); return; }
-    // a cut row: each piece read on its own from the clip and put where it sits on the timeline
-    pieces.forEach((p, j) => {
-      const from = Math.max(start, p.at), to = Math.min(end + more, p.at + (p.to - p.from));
-      if (to <= from + 0.01) return;
-      inputs.push('-ss', (p.from + from - p.at).toFixed(3), '-t', (to - from).toFixed(3), '-i', src);
-      const pv = Math.abs(p.vol - 1) > 0.001 ? `,volume=${f4(p.vol)}` : '';
-      parts.push(`[${nIn++}:a:${s.index}]${fmtA},adelay=${Math.round((from - start) * 1000)}:all=1,${vol}${pv}[a${i}p${j}]`);
-      labels.push(`[a${i}p${j}]`);
+  // base: the number of its first input. own: read from the clip apart from the picture, `more` seconds further than the trim
+  const labels = [], clipSound = (base, own, more = 0) => {
+    const r = { inputs: [], parts: [], labels: [], n: base };
+    let whole = 0;
+    if (own && list.some(s => !cuts[s.key])) { r.inputs.push('-ss', start.toFixed(6), '-t', (length + more).toFixed(6), '-i', src); whole = r.n++; }
+    list.forEach((s, i) => {
+      const c = curveExpr(fx.vpts[s.key], start);
+      const vol = c ? `volume='${f4(s.gain)}*(${c})':eval=frame` : `volume=${f4(s.gain)}`;
+      const fmtA = `${IN_PLACE},aresample=48000,${info.audio[s.index] && info.audio[s.index].channels === 'mono' ? 'pan=stereo|c0=c0|c1=c0,' : ''}aformat=sample_fmts=fltp:channel_layouts=stereo`;
+      const pieces = cuts[s.key];
+      if (!pieces) { r.parts.push(`[${whole}:a:${s.index}]${fmtA},${vol}[a${i}]`); r.labels.push(`[a${i}]`); return; }
+      // a cut row: each piece read on its own from the clip and put where it sits on the timeline
+      pieces.forEach((p, j) => {
+        const from = Math.max(start, p.at), to = Math.min(end + more, p.at + (p.to - p.from));
+        if (to <= from + 0.01) return;
+        r.inputs.push('-ss', (p.from + from - p.at).toFixed(3), '-t', (to - from).toFixed(3), '-i', src);
+        const pv = Math.abs(p.vol - 1) > 0.001 ? `,volume=${f4(p.vol)}` : '';
+        r.parts.push(`[${r.n++}:a:${s.index}]${fmtA},adelay=${Math.round((from - start) * 1000)}:all=1,${vol}${pv}[a${i}p${j}]`);
+        r.labels.push(`[a${i}p${j}]`);
+      });
     });
-  });
-  // another speed somewhere: the clip's sound, mixed, is cut where the speed changes; each part plays at
-  // its speed with its pitch kept (atempo), a muted part is silent, and the parts join up again
-  if (!map.identity && labels.length) {
-    const mixed = labels.length > 1 ? `amix=inputs=${labels.length}:duration=longest:normalize=0,` : '';
-    const n = segs.length, outs = segs.map((_, j) => `[cs${j}]`), heard = outs.filter((_, j) => !segs[j].hold);
-    parts.push(`${labels.join('')}${mixed}apad=whole_dur=${f4(length + more)}${heard.length > 1 ? `,asplit=${heard.length}${heard.join('')}` : heard[0] || ',anullsink'}`);
+    r.mixed = `${r.labels.join('')}${r.labels.length > 1 ? `amix=inputs=${r.labels.length}:duration=longest:normalize=0,` : ''}apad=whole_dur=${f4(length + more)}`;
+    return r;
+  };
+  // another speed somewhere: the clip's sound, mixed, is cut where the speed changes. What plays at another speed is made
+  // first (stretched), a muted part is silent, and the parts join up again
+  let sounds = null; // the folder with what was stretched
+  if (map.identity) {
+    const r = clipSound(nIn, false);
+    inputs.push(...r.inputs); parts.push(...r.parts); labels.push(...r.labels); nIn = r.n;
+  } else if (clipSound(0, true).labels.length) {
+    const own = g => !g.hold && !g.mute && Math.abs(g.rate - 1) < 1e-6, runs = [];
     segs.forEach((g, j) => {
-      const len = f6((g.c1 - g.c0) / g.rate);
-      if (g.hold) { parts.push(`aevalsrc=0|0:c=stereo:s=48000:d=${len},aformat=sample_fmts=fltp:channel_layouts=stereo[ct${j}]`); return; }
-      const tempo = atempo(g.rate), from = g.c0 - start, to = g.c1 - start;
-      parts.push(`${outs[j]}atrim=start=${f6(from)}:end=${f6(to + (tempo.length ? more : 0))},asetpts=PTS-STARTPTS${g.mute ? ',volume=0' : ''}${tempo.length ? `,${tempo.join(',')},apad=whole_dur=${len},atrim=end=${len},asetpts=PTS-STARTPTS` : ''}[ct${j}]`);
+      if (g.hold || g.mute || own(g)) return;
+      const last = runs[runs.length - 1];
+      if (last && last.to === j && !g.jump) last.to = j + 1; else runs.push({ from: j, to: j + 1 });
     });
-    parts.push(`${segs.map((_, j) => `[ct${j}]`).join('')}${n > 1 ? `concat=n=${n}:v=0:a=1` : 'anull'}[ctime]`);
-    labels.length = 0;
+    if (runs.length) {
+      sounds = tempDir('sound');
+      const r = await stretched({ runs, segs, own, dir: sounds, sound: more => clipSound(0, true, more), start, length, job });
+      if (!r.ok) { fs.rm(sounds, { recursive: true, force: true }, () => {}); return r; }
+    }
+    const heard = segs.map((g, j) => (own(g) ? `[cs${j}]` : null)).filter(Boolean), pieces = [];
+    if (heard.length) {
+      const r = clipSound(nIn, true);
+      inputs.push(...r.inputs); parts.push(...r.parts, `${r.mixed}${heard.length > 1 ? `,asplit=${heard.length}` : ''}${heard.join('')}`); nIn = r.n;
+    }
+    segs.forEach((g, j) => {
+      const run = runs.find(x => j >= x.from && j < x.to);
+      if (run && j > run.from) return;
+      if (run) { inputs.push('-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', run.file); parts.push(`[${nIn++}:a]aformat=sample_fmts=fltp:channel_layouts=stereo[ct${j}]`); }
+      else if (own(g)) parts.push(`[cs${j}]atrim=start=${f6(g.c0 - start)}:end=${f6(g.c1 - start)},asetpts=PTS-STARTPTS[ct${j}]`);
+      else parts.push(`aevalsrc=0|0:c=stereo:s=48000:d=${f6((g.c1 - g.c0) / g.rate)},aformat=sample_fmts=fltp:channel_layouts=stereo[ct${j}]`);
+      pieces.push(`[ct${j}]`);
+    });
+    parts.push(`${pieces.join('')}${pieces.length > 1 ? `concat=n=${pieces.length}:v=0:a=1` : 'anull'}[ctime]`);
     labels.push('[ctime]');
   }
   // a sound that runs on over the next combined clip (on) isn't faded with this one, and is read from its start: a seek
@@ -1006,7 +1045,45 @@ async function fxMake({ src, info, start, length, list, fx, target, out, progres
       r = await runFfmpeg(build(used, vk), outLen, progress, job);
     }
     return oh < ch ? { ...r, height: oh } : r;
-  } finally { if (script) fs.rm(path.dirname(script), { recursive: true, force: true }, () => {}); }
+  } finally { for (const d of [script && path.dirname(script), sounds]) if (d) fs.rm(d, { recursive: true, force: true }, () => {}); }
+}
+
+// The parts of a clip's sound that play at another speed (runs: [{ from, to }] of segs), each made into a file of raw
+// sound as long as it lasts: run.file. Stretched the way the preview does it (renderer/stretch.mjs).
+let stretchLoading = null;
+async function stretched({ runs, segs, own, dir, sound, start, length, job }) {
+  const { stretchParts, AHEAD } = await (stretchLoading || (stretchLoading = import(pathToFileURL(path.join(__dirname, 'renderer', 'stretch.mjs')).href)));
+  const SR = 48000, r = sound(AHEAD), outs = runs.map((_, i) => `[r${i}]`), cut = [];
+  const graph = [...r.parts, `${r.mixed}${runs.length > 1 ? `,asplit=${runs.length}` : ''}${outs.join('')}`];
+  runs.forEach((x, i) => {
+    x.raw = path.join(dir, `${i}.raw`); x.file = path.join(dir, `${i}.f32`);
+    graph.push(`[r${i}]atrim=start=${(segs[x.from].c0 - start).toFixed(6)}:end=${(segs[x.to - 1].c1 - start + AHEAD).toFixed(6)},asetpts=PTS-STARTPTS[o${i}]`);
+    cut.push('-map', `[o${i}]`, '-f', 'f32le', '-ar', String(SR), '-ac', '2', x.raw);
+  });
+  const text = path.join(dir, 'graph.txt'); // (Windows allows about 32,000 characters in a command)
+  fs.writeFileSync(text, graph.join(';'));
+  const made = await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-nostats', ...r.inputs, '-filter_complex_script', text, ...cut], length, null, job);
+  if (!made.ok) return made;
+  for (const x of runs) {
+    const from = fs.openSync(x.raw, 'r');
+    let to = null;
+    try {
+      to = fs.openSync(x.file, 'w');
+      const read = (a, n) => { // (silence before the start and after the end)
+        const b = new Float32Array(n * 2), skip = Math.max(0, -a);
+        if (n > skip) fs.readSync(from, b, skip * 8, (n - skip) * 8, (a + skip) * 8);
+        const l = new Float32Array(n), q = new Float32Array(n);
+        for (let k = 0; k < n; k++) { l[k] = b[k * 2]; q[k] = b[k * 2 + 1]; }
+        return [l, q];
+      };
+      const write = ([l, q]) => { const b = new Float32Array(l.length * 2); for (let k = 0; k < l.length; k++) { b[k * 2] = l[k]; b[k * 2 + 1] = q[k]; } fs.writeSync(to, b); };
+      const after = segs[x.to], parts = segs.slice(x.from, x.to).map(g => ({ len: (g.c1 - g.c0) / g.rate, rate: g.rate }));
+      const whole = await stretchParts({ parts, sr: SR, channels: 2, read, write, on: !!after && !after.jump && own(after), stop: () => job.cancelled });
+      if (!whole) return { ok: false, cancelled: true, err: [] };
+    } finally { fs.closeSync(from); if (to !== null) fs.closeSync(to); }
+    fs.rmSync(x.raw, { force: true });
+  }
+  return { ok: true };
 }
 
 // Backstage's marker on every video it makes: what the original was (type, recorder, game, date), so the
@@ -1181,15 +1258,6 @@ async function savedJob(src, o = {}) {
 // the whole trim's speed (Trim's Speed row): 0.25x to 4x, 1 when unset
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 4];
 const cleanSpeed = v => (SPEEDS.includes(+v) ? +v : 1);
-// ffmpeg's atempo keeps the pitch; each step is kept within 0.5 to 2 for the best sound
-function atempo(s) {
-  const a = [];
-  let r = s;
-  while (r < 0.5) { a.push('atempo=0.5'); r /= 0.5; }
-  while (r > 2) { a.push('atempo=2'); r /= 2; }
-  if (Math.abs(r - 1) > 0.0001) a.push(`atempo=${f4(r)}`);
-  return a;
-}
 // make (or reuse) the file for a trim; resolves to { ok, out }
 function prepare(src, j) {
   const key = exportKey({ path: src, start: j.start, end: j.end, sources: j.sources, title: j.title, fx: j.fx, speed: j.speed });

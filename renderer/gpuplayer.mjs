@@ -349,7 +349,7 @@ export class GpuPlayer {
     if (this.closed) return;
     this.seekSink = this.frames();
     this.seeking = false;
-    if (this.playing) this.play(this.clock, this.clock());
+    if (this.playing) this.play(this.clock, this.clock(), this.gaps);
     else this.show(this.at || 0);
   }
 
@@ -428,20 +428,34 @@ export class GpuPlayer {
     const gen = ++this.gen;
     this.playing = true;
     this.clock = clock;
+    this.gaps = gaps;
     this.painter.live = true;
     this.want = null;
-    const sink = this.frames();
     const queue = this.queue = [];
     let ended = false;
     (async () => {
-      try {
-        for await (const s of this.wanted(sink, from, gaps)) {
-          if (gen !== this.gen) { s.close(); return; }
-          queue.push(s);
-          while (queue.length >= 8 && gen === this.gen) await new Promise(r => { this.wake = r; });
+      // Decoding can fail in the middle (a damaged spot, the graphics driver): again with a new decoder from where
+      // the clock is, and if that fails too from further on. The last frame stays up meanwhile.
+      const ahead = [0, 1, 2, 4];
+      for (let tries = 0, at = from, last = -1, flown = 0; ; flown = 0) {
+        try {
+          for await (const s of this.wanted(this.frames(), at, gaps)) {
+            if (gen !== this.gen) { s.close(); return; }
+            if (s.timestamp <= last) { s.close(); continue; } // (it's there already)
+            last = s.timestamp;
+            if (++flown === 30) tries = 0;
+            queue.push(s);
+            while (queue.length >= 8 && gen === this.gen) await new Promise(r => { this.wake = r; });
+            if (gen !== this.gen) return;
+          }
+          break;
+        } catch (e) {
+          if (tries === ahead.length) break;
+          await sleep(100);
           if (gen !== this.gen) return;
+          at = Math.max(clock(), last) + ahead[tries++];
         }
-      } catch (e) { /* stop decoding; the last frame stays up */ }
+      }
       ended = true;
     })();
     const tick = () => {
