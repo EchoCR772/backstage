@@ -26,7 +26,7 @@ const { launch, checker, openDiscordClip, FIX, OUT } = require('./helpers');
     await w.evaluate(() => { window._long = []; new PerformanceObserver(l => window._long.push(...l.getEntries().map(e => Math.round(e.duration)))).observe({ entryTypes: ['longtask'] }); });
     await open();
     const groups = await w.$$eval('.setgroup', gs => gs.map(g => [g.querySelector('h2').textContent, [...g.querySelectorAll('h3')].map(x => x.textContent)]));
-    check(JSON.stringify(groups) === JSON.stringify([['Library', ['Clip folders', 'File names', 'Hover previews', 'Deleting', 'Empty folders']],
+    check(JSON.stringify(groups) === JSON.stringify([['Library', ['Clip folders', 'File names', 'Hover previews', 'Deleting', 'Free up space', 'Empty folders']],
       ['Editing', ['Skip length', 'Saving edits']], ['Sharing', ['Exports', 'Discord uploads', 'Your Discord account']],
       ['App', ['Updates', 'Thumbnails', 'Help add recording software']]]), 'four groups with every section', groups);
     check(await lit() === 'Library', 'Library is lit at the top', await lit());

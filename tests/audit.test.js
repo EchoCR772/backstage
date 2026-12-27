@@ -19,9 +19,9 @@ const { check, done } = checker('audit');
   const f = [0, 1, 2, 3].map(i => { const p = path.join(dir, `Peak ${year}.03.0${9 - i} - 20.10.10.0${i}.DVR.mp4`), t = new Date(year, 2, 9 - i, 20); fs.copyFileSync(src, p); fs.utimesSync(p, t, t); return p; });
   const { app, w, errs } = await launch({ name: 'audit', library: [lib] });
   const wait = ms => w.waitForTimeout(ms);
-  const say = () => w.$eval('#libtoast', e => (e.classList.contains('show') ? e.textContent : ''));
+  const say = () => w.$eval('#undotoast', e => (e.classList.contains('show') ? e.textContent : ''));
   const shown = () => w.evaluate(() => L.list.length);
-  const undo = async () => { if (await say()) await w.click('#libtoast .toastbtn'); await wait(300); };
+  const undo = async () => { if (await say()) await w.click('#undotoast .toastbtn'); await wait(300); };
   await app.evaluate(({ shell }) => { shell.trashItem = p => process.getBuiltinModule('fs').promises.unlink(p); });
   const open = async i => { await w.evaluate(p => openQuickTrim(L.data.clips.find(c => c.path === p)), f[i]); await w.waitForFunction(() => window.qtIsOpen() && document.getElementById('qtstage').dataset.renderer, null, { timeout: 15000 }); await wait(700); };
   try {
@@ -89,7 +89,7 @@ const { check, done } = checker('audit');
 
     // Free Up Space was running when the page went down
     await w.evaluate(() => sayLeft({ ok: true, cancelled: false, out: null, copied: false, shortened: 2 })); await wait(200);
-    check(/^Free Up Space .*2 clips shortened\.$/.test(await say()), 'Free Up Space going on after a crash says what it did', await say());
+    check(/^Free Up Space .*2 clips shortened\.$/.test(await w.$eval('#libtoast', e => e.textContent)), 'Free Up Space going on after a crash says what it did', await say());
 
     // a clip dragged into another program is let go there, and this page never hears of it: the seek bar comes up again
     await w.click('.game.home'); await wait(500);

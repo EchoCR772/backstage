@@ -40,8 +40,8 @@ const tags = f => String(execFileSync(FF, ['-v', 'error', '-i', f, '-f', 'ffmeta
     let c = await of(a.path);
     check(c.game === 'Peak' && c.key === b.key && c.picked, 'it is under the other game', c);
     check(c.date === a.date && files() === before, 'nothing else about it changed, no file moved');
-    check(/moved to Peak/.test(await w.$eval('#libtoast', e => e.textContent)), 'and it says so', await w.$eval('#libtoast', e => e.textContent));
-    await w.click('#libtoast .toastbtn'); await wait(900);
+    check(/moved to Peak/.test(await w.$eval('#undotoast', e => e.textContent)), 'and it says so', await w.$eval('#undotoast', e => e.textContent));
+    await w.click('#undotoast .toastbtn'); await wait(900);
     c = await of(a.path);
     check(c.game === 'Destiny 2' && !c.picked, 'Undo takes it back', c);
 

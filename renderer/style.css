@@ -94,12 +94,12 @@ body.resizing *{user-select:none}
 #ctxmenu button:hover{background:#28272b}
 #ctxmenu .ico{width:16px;height:16px;color:var(--mute)}
 #ctxmenu .danger,#ctxmenu .danger .ico{color:var(--red)}
-#libtoast{position:absolute;left:50%;bottom:22px;transform:translate(-50%,10px);background:#1a191c;border:1px solid var(--line2);border-radius:9px;padding:9px 14px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:70%;box-shadow:0 8px 24px rgba(0,0,0,.45)}
-#libtoast.show{opacity:1;transform:translate(-50%,0)}
-#libtoast.err{color:var(--err)}
-#libtoast.act.show{pointer-events:auto;padding-right:7px}
-#libtoast .toastbtn{margin-left:12px;padding:4px 10px;border:0;border-radius:6px;background:var(--panel2);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
-#libtoast .toastbtn:hover{background:var(--line2)}
+:is(#libtoast,#undotoast){position:absolute;left:50%;bottom:22px;transform:translate(-50%,10px);background:#1a191c;border:1px solid var(--line2);border-radius:9px;padding:9px 14px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:70%;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+:is(#libtoast,#undotoast).show{opacity:1;transform:translate(-50%,0)}
+:is(#libtoast,#undotoast).err{color:var(--err)}
+:is(#libtoast,#undotoast).act.show{pointer-events:auto;padding-right:7px}
+:is(#libtoast,#undotoast) .toastbtn{margin-left:12px;padding:4px 10px;border:0;border-radius:6px;background:var(--panel2);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
+:is(#libtoast,#undotoast) .toastbtn:hover{background:var(--line2)}
 
 .setsec{margin-bottom:26px}
 .setsec h3{font-size:15px;margin:0 0 4px}
@@ -144,6 +144,12 @@ body.resizing *{user-select:none}
 .btn.danger{color:var(--red)}
 .btn.danger:hover:not(:disabled){border-color:rgba(var(--r),.6);background:rgba(var(--r),.1)}
 .selbar .ico{width:15px;height:15px}
+#seltext,.selbar .btn{white-space:nowrap}
+.libhead{container-type:inline-size}
+@container (max-width:760px){.selbar .btn .ico{display:none}}
+@container (max-width:680px){.selbar{gap:4px}.selbar .btn{padding-inline:7px}}
+#selfav.on{color:var(--fav)}
+#selfav.on:not(:hover){background:transparent}
 .msep{height:1px;background:var(--line2);margin:4px 6px}
 .setpath.wrap{white-space:normal}
 
@@ -421,7 +427,9 @@ body.resizing *{user-select:none}
 /* the library under the title bar */
 #library{min-height:0;position:relative}
 #library.away #libscroll{overflow:hidden}
-#libtoast{z-index:60;position:fixed;bottom:22px}
+:is(#libtoast,#undotoast){z-index:60;position:fixed;bottom:22px}
+/* Undo has its own message: the others show above it */
+#libtoast{bottom:calc(22px + var(--up,0px));transition:opacity .2s,transform .2s,bottom .2s}
 
 /* ---------- sidebar: Folders button and its panel (slides open, pushing the games down) ---------- */
 #folderbox{padding:0 8px 4px}
@@ -1416,7 +1424,7 @@ body.joinadd #qtcliplist{box-shadow:inset 0 0 0 2px #7b7a82;border-radius:8px}
 :is(.btn,.mbtn,.chip,.sortbtn,.hbtn,.cbtn,.as-tile,.toastbtn):not(:disabled):hover{filter:brightness(1.14)}
 :is(.btn,.mbtn,.chip,.sortbtn,.hbtn,.cbtn,.as-tile,.toastbtn):not(:disabled):active{filter:brightness(1.24)}
 .btn,.modal-x,.chip,.qt-fxprops .chip,.qt-speed .chip,.sortbtn,.hbtn,.cbtn,.as-tile,#folderbtn,.gpick,.qj-tile,.qj-tile::after,.qj-add,.nameslist,.report-pre,.rep,.rep-reply,.qt-done{border-radius:var(--r-ctl)}
-.btn.sm,.search,.setinput,.modal-in,.qt-t,.fx-text,#qttitlein,.qt-ain,#libtoast .toastbtn,.qj-tile b,.qj-x{border-radius:var(--r-sm)}
+.btn.sm,.search,.setinput,.modal-in,.qt-t,.fx-text,#qttitlein,.qt-ain,:is(#libtoast,#undotoast) .toastbtn,.qj-tile b,.qj-x{border-radius:var(--r-sm)}
 .qt-split .btn:first-child{border-radius:var(--r-ctl) 0 0 var(--r-ctl)}
 .qt-split .btn:last-child{border-radius:0 var(--r-ctl) var(--r-ctl) 0}
 /* main buttons */

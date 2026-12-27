@@ -16,7 +16,7 @@ const openOne = async (w, k) => { await w.evaluate(p => openQuickTrim(L.data.cli
 const leave = async w => { await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500); };
 const press = async (w, k, ms = 500) => { await w.keyboard.press(k); await w.waitForTimeout(ms); };
 const trim = async (w, t, k) => { await w.evaluate(t => window.qtApi.seekTo(t), t); await w.waitForTimeout(120); await press(w, k); };
-const toast = w => w.$eval('#libtoast', e => (e.classList.contains('show') ? e.textContent : ''));
+const toast = w => w.evaluate(() => ['undotoast', 'libtoast'].map(i => document.getElementById(i)).filter(e => e.classList.contains('show')).map(e => e.textContent).join(' '));
 const onToast = async (w, ms = 900) => { await w.click('.toastbtn'); await w.waitForTimeout(ms); };
 const spans = w => w.evaluate(() => window.qtJoin.layout(null, true).list.map(v => [Math.round(v.in * 10) / 10, Math.round(v.out * 10) / 10].join('-')).join());
 const kept = w => w.evaluate(() => drafts().map(r => r.items.map(x => (x.edit ? `${x.edit.in}-${x.edit.out}` : 'all')).join('+')).sort());

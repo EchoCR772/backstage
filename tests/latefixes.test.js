@@ -20,7 +20,7 @@ const press = async (w, k, ms = 500) => { await w.keyboard.press(k); await w.wai
 const trim = async (w, t, k) => { await w.evaluate(t => window.qtApi.seekTo(t), t); await w.waitForTimeout(120); await press(w, k); };
 const stored = ud => Object.values(JSON.parse(fs.readFileSync(path.join(ud, 'combined.json'), 'utf8')));
 const order = ud => stored(ud).map(r => r.items.map(x => key(x.path)).join());
-const toast = w => w.$eval('#libtoast', e => (e.classList.contains('show') ? e.textContent : ''));
+const toast = w => w.evaluate(() => ['undotoast', 'libtoast'].map(i => document.getElementById(i)).filter(e => e.classList.contains('show')).map(e => e.textContent).join(' '));
 const again = async w => { await w.evaluate(() => openDraft(drafts()[0])); await settled(w); };
 const dropAll = w => w.evaluate(() => { for (const r of drafts()) dropDraft(r.id); });
 

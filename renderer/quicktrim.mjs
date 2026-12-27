@@ -1320,7 +1320,8 @@ function pushHistory() {
   Q.snap = s;
   FX.renderTools();
 }
-function undo() { if (!Q.info) return; if (JN.cur()) { JN.undo(); return; } flushSave(); if (!Q.hist.length) return; Q.future.push(Q.snap); applySnap(Q.hist.pop()); }
+// (false: there's nothing to undo in this clip)
+function undo() { if (!Q.info) return; if (JN.cur()) { JN.undo(); return; } flushSave(); if (!Q.hist.length) return false; Q.future.push(Q.snap); applySnap(Q.hist.pop()); }
 function redo() { if (!Q.info) return; if (JN.cur()) { JN.redo(); return; } flushSave(); if (!Q.future.length) return; Q.hist.push(Q.snap); applySnap(Q.future.pop()); }
 function applySnap(s) {
   putBack(JSON.parse(s));
@@ -1774,7 +1775,7 @@ function onKey(e) {
   if (ctrl && k === 'o') { e.preventDefault(); pickFile(); return; }
   if (ctrl && k === ',') { e.preventDefault(); openSettings(); return; }
   if (e.altKey && (k === 'arrowleft' || k === 'arrowright')) { e.preventDefault(); navInput(k === 'arrowleft' ? -1 : 1, true); return; }
-  if (ctrl && k === 'z') { e.preventDefault(); if (Q.goal) return; if (e.shiftKey) redo(); else undo(); return; }
+  if (ctrl && k === 'z') { e.preventDefault(); if (Q.goal) return; if (e.shiftKey) redo(); else if (undo() === false && !e.repeat && Q.level === 'trim') undoLast(); return; } // (Del, then Ctrl+Z)
   if (ctrl && !e.shiftKey && !e.altKey && !Q.goal && FX.onCtrl(e, k)) { e.preventDefault(); return; }
   if (ctrl && k === 'c') { if (String(window.getSelection())) return; e.preventDefault(); soon(() => exportAs('video', 'clipboard')); return; }
   if (ctrl && k === 'v') { pasteKey(); return; }

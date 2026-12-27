@@ -125,14 +125,23 @@ function library() {
 
     // Del in Trim (deleted for real here: not every test machine has a bin)
     await app.evaluate(({ shell }) => { shell.trashItem = p => new Promise((ok, no) => process.getBuiltinModule('fs').unlink(p, e => (e ? no(e) : ok()))); });
-    const say = () => w.$eval('#libtoast', e => (e.classList.contains('show') ? e.textContent : ''));
+    const say = () => w.$eval('#undotoast', e => (e.classList.contains('show') ? e.textContent : ''));
     await w.keyboard.press('Delete'); await w.waitForTimeout(900);
     check(await w.evaluate(p => window.qtActivePath() === p, files[7]) && fs.existsSync(files[6]) && /^Deleted .*Undo$/.test(await say()), 'Del in Trim opens the next clip and offers Undo', [await w.evaluate(() => window.qtActivePath()), await say()]);
-    await w.click('#libtoast .toastbtn'); await w.waitForTimeout(900);
+    await w.click('#undotoast .toastbtn'); await w.waitForTimeout(900);
     check(await at() === 6 && fs.existsSync(files[6]) && await say() === '', 'Undo opens it again', [await at(), await say()]);
     await w.keyboard.press('Delete'); await w.waitForTimeout(900);
     await w.keyboard.press('Delete'); await w.waitForTimeout(900);
-    check(!fs.existsSync(files[6]) && fs.existsSync(files[7]) && await w.evaluate(p => window.qtActivePath() === p, files[5]), 'deleting another ends the time for the first; at the end of the list the one before it opens', await w.evaluate(() => window.qtActivePath()));
+    check(fs.existsSync(files[6]) && fs.existsSync(files[7]) && await w.evaluate(p => window.qtActivePath() === p, files[5]), 'at the end of the list the one before it opens; both can still be undone', await w.evaluate(() => window.qtActivePath()));
+    // Ctrl+Z: this clip's own changes first, then the last delete
+    await w.keyboard.press('1'); await w.waitForTimeout(500);
+    const cut = await trim(5);
+    await w.keyboard.press('Control+z'); await w.waitForTimeout(500);
+    check(cut && await trim(5) === null && await w.evaluate(p => window.qtActivePath() === p, files[5]) && /Undo$/.test(await say()), 'Ctrl+Z in Trim undoes the trim first', [cut, await trim(5), await say()]);
+    await w.keyboard.press('Control+z'); await w.waitForTimeout(1000);
+    check(await w.evaluate(p => window.qtActivePath() === p, files[7]) && /Undo$/.test(await say()), 'then it brings back the clip deleted last', await w.evaluate(() => window.qtActivePath()));
+    await w.evaluate(() => endUndos()); await w.waitForTimeout(500);
+    check(!fs.existsSync(files[6]) && fs.existsSync(files[7]), 'the other one goes when the message does');
 
     // the shortcuts list
     await w.click('#qthelp'); await w.waitForTimeout(200);

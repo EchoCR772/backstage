@@ -12,7 +12,7 @@ const key = p => Object.keys(file).find(k => file[k] === p);
 const settled = async w => { await w.waitForFunction(() => window.qtActivePath() && !window.qtFx.moving() && document.getElementById('qtstage').dataset.renderer); await w.waitForTimeout(400); };
 const start = async (w, keys) => { await w.evaluate(async paths => { await window.startJoin(paths.map(p => L.data.clips.find(c => c.path === p))); }, keys.map(k => file[k])); await settled(w); };
 const leave = async w => { await w.evaluate(() => window.qtHide()); await w.waitForTimeout(500); };
-const toast = w => w.$eval('#libtoast', e => (e.classList.contains('show') ? e.textContent : ''));
+const toast = w => w.evaluate(() => ['undotoast', 'libtoast'].map(i => document.getElementById(i)).filter(e => e.classList.contains('show')).map(e => e.textContent).join(' '));
 const spans = w => w.evaluate(() => window.qtJoin.layout(null, true).list.map(v => [Math.round(v.in * 10) / 10, Math.round(v.out * 10) / 10].join('-')).join());
 const items = async w => (await w.evaluate(() => window.qtJoin.items())).map(key).join();
 const cards = w => w.$$eval('#libgrid .clip.draft', e => e.map(x => x.innerText.replace(/\s+/g, ' ').trim()));

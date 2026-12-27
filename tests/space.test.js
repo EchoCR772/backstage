@@ -61,6 +61,11 @@ const DAY = 864e5;
     await tab('Old and untouched');
     check(JSON.stringify(await names()) === JSON.stringify([base(F.old)]), 'old and untouched: not the one that has a name', await names());
 
+    // Ctrl+Z works in here too
+    await pick(F.old); await w.click('.sp-foot .mbtn'); await w.waitForTimeout(300);
+    const none = (await names()).length; await w.keyboard.press('Control+z'); await w.waitForTimeout(300);
+    check(none === 0 && (await names()).length === 1 && fs.existsSync(F.old), 'a clip deleted here comes back with Ctrl+Z', [none, await names()]);
+
     // Esc in the question on top closes only the question
     await pick(F.old); await w.evaluate(() => { L.deleteMode = 'delete'; });
     await w.click('.sp-foot .mbtn'); await w.waitForSelector('.modal .mbtn.danger >> nth=1'); await w.waitForTimeout(250);
@@ -93,8 +98,18 @@ const DAY = 864e5;
     check(md5(F.a) === whole && back.title === 'Ace' && back.edit && back.edit.in === 5 && back.edit.out === 9 && back.date === before.date, 'Put Back: the whole clip again with its trim, name and date', back);
     check((await app.evaluate(() => global.binned)).join() === F.a && held().length === 1, 'the short one went to the Recycle Bin', await app.evaluate(() => global.binned));
 
-    // the short clip is renamed: its original still finds it
+    // Settings says how much there is to free and shows the original that's kept
     await shut();
+    const sec = '.setsec:has(h3:text-is("Free up space"))';
+    await w.evaluate(() => openSettings()); await w.waitForFunction(s => /to free/.test(document.querySelector('#setbody').textContent) && /kept/.test(document.querySelector('#setbody').textContent), null, { timeout: 8000 }).catch(() => {});
+    const said = await w.$eval(sec, e => e.innerText), sum = await w.evaluate(async () => { const no = await spaceNo(), m = new Map(); for (const k of Object.values(SPACE)) for (const c of k.get(no)) m.set(c.path, Math.max(m.get(c.path) || 0, k.frees(c))); return [fmtSize([...m.values()].reduce((a, b) => a + b, 0)), m.size]; });
+    check(said.includes(`Up to ${sum[0]} to free`) && sum[1] === 4 && /Trimmed clips: .* Longest recordings: .* Old and untouched: /.test(said) && /1 original kept, /.test(said), 'Settings says how much there is to free, and what is kept', [said, sum]);
+    await w.screenshot({ path: path.join(OUT, 'space-settings.png') });
+    await w.click(sec + ' >> text=Free Up Space...'); await w.waitForSelector('.sp-row'); await w.waitForTimeout(300);
+    check(await w.$eval('#setov', e => e.hidden || !e.classList.contains('on')) && (await names()).length === 2, 'its button opens Free Up Space', await names());
+    await shut();
+
+    // the short clip is renamed: its original still finds it
     await w.evaluate(async p => { await T.settingsSet({ renameFiles: true }); L.renameFiles = true; await setClipTitle(L.data.clips.find(c => c.path === p), 'Second'); }, F.b);
     await w.waitForTimeout(600);
     const second = path.join(dir, 'Second.mp4');

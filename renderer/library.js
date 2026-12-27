@@ -299,10 +299,29 @@ function infoBox(title, body) {
   x.onclick = done;
   ov.addEventListener('pointerdown', e => { if (e.target === ov && e.button === 0) done(); });
 }
-// ---------- Free Up Space (☰ > File) ----------
+// ---------- Free Up Space (☰ > File, and Settings) ----------
 // Trimmed clips can keep only their trimmed part: the originals wait in "Kept originals" until they're put back or
 // deleted, and that's when the space comes back. The other two lists delete whole clips, the usual way.
 const OLD_DAYS = 180, LONG_SECS = 180, SPACE_ROWS = 200;
+const spaceClips = () => (L.data ? L.data.clips : []).filter(c => !c.fav && c.size > 0 && !inDraft(c.path));
+// what a trimmed clip keeps (null: nothing to cut off, or it has effects)
+const spaceCut = c => { const e = c.edit, d = c.duration || (e && e.dur) || 0; return e && !e.fx && e.out > e.in && d - (e.out - e.in) > 0.5 ? { a: e.in / d, b: Math.min(1, e.out / d), len: e.out - e.in, dur: d } : null; };
+const spaceKeeps = c => { const t = spaceCut(c); return estSize(c.size, t.len, t.dur); };
+// the lists: what's in them (no = the trimmed ones that can't be shortened, by path) and what one clip in it frees
+const SPACE = {
+  trimmed: { name: 'Trimmed clips', get: no => spaceClips().filter(c => spaceCut(c) && !no[c.path]).sort((a, b) => SPACE.trimmed.frees(b) - SPACE.trimmed.frees(a) || b.date - a.date), frees: c => c.size - spaceKeeps(c), none: 'No trimmed clips to shorten. Clips with effects stay as they are.' },
+  long: { name: 'Longest recordings', get: () => spaceClips().filter(c => c.duration >= LONG_SECS).sort((a, b) => b.duration - a.duration), frees: c => c.size, none: `Nothing over ${LONG_SECS / 60} minutes.` },
+  old: { name: 'Old and untouched', get: () => spaceClips().filter(c => Date.now() - c.date > OLD_DAYS * 864e5 && !c.edit && !c.title && !c.edited).sort((a, b) => b.size - a.size), frees: c => c.size, none: 'No clips over 6 months old that were never named, trimmed or exported.' },
+};
+// asks the main process, which looks into the files; the same clips aren't looked at twice
+let spaceAsked = { key: null, no: null };
+function spaceNo() {
+  const list = spaceClips().filter(spaceCut), key = list.map(c => [c.path, c.size, c.date, c.edit.in, c.edit.out].join('|')).join('\n');
+  if (spaceAsked.key !== key) {
+    const mine = spaceAsked = { key, no: T.spaceCheck(list.map(c => c.path)).then(r => { if (!r.ok && spaceAsked === mine) spaceAsked = { key: null, no: null }; return r.ok ? r.no : {}; }) };
+  }
+  return spaceAsked.no;
+}
 async function freeSpaceBox(start = 'trimmed') {
   await showLibrary();
   if (window.qtIsOpen && window.qtIsOpen()) return; // kept editing
@@ -312,15 +331,7 @@ async function freeSpaceBox(start = 'trimmed') {
   body.append(h('p', '', 'Nothing is picked for you. Favorites and clips in drafts are never listed.'), tabs, list);
   box.append(foot);
   const picked = { trimmed: new Set(), long: new Set(), old: new Set() };
-  const all = () => (L.data ? L.data.clips : []).filter(c => !c.fav && c.size > 0 && !inDraft(c.path));
-  const cut = c => { const e = c.edit, d = c.duration || (e && e.dur) || 0; return e && !e.fx && e.out > e.in && d - (e.out - e.in) > 0.5 ? { a: e.in / d, b: Math.min(1, e.out / d), len: e.out - e.in, dur: d } : null; };
-  const kinds = {
-    trimmed: { name: 'Trimmed clips', get: () => all().filter(c => cut(c) && !no[c.path]).sort((a, b) => frees(b) - frees(a) || b.date - a.date), none: 'No trimmed clips to shorten. Clips with effects stay as they are.' },
-    long: { name: 'Longest recordings', get: () => all().filter(c => c.duration >= LONG_SECS).sort((a, b) => b.duration - a.duration), none: `Nothing over ${LONG_SECS / 60} minutes.` },
-    old: { name: 'Old and untouched', get: () => all().filter(c => Date.now() - c.date > OLD_DAYS * 864e5 && !c.edit && !c.title && !c.edited).sort((a, b) => b.size - a.size), none: 'No clips over 6 months old that were never named, trimmed or exported.' },
-  };
-  const keptPart = c => { const t = cut(c); return estSize(c.size, t.len, t.dur); };
-  const frees = c => (tab === 'trimmed' ? c.size - keptPart(c) : c.size);
+  const frees = c => SPACE[tab].frees(c);
   const sum = cs => cs.reduce((s, c) => s + frees(c), 0);
   const pics = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { pics.unobserve(e.target); const c = e.target._clip, k = knownThumb(c); (k ? Promise.resolve(k) : T.libThumb(c.path).then(r => { keepThumb(c, r); return r; })).then(r => { if (r && r.url) e.target.style.backgroundImage = `url("${r.url}")`; }); } }, { root: list, rootMargin: '400px 0px' });
 
@@ -330,12 +341,12 @@ async function freeSpaceBox(start = 'trimmed') {
     const tick = h('span', 'sp-tick'); tick.append(icoSpan('check'));
     const pic = h('span', 'sp-pic'); pic._clip = c; pics.observe(pic);
     const text = h('span', 'sp-text'), size = h('span', 'sp-size');
-    const t = tab === 'trimmed' ? cut(c) : null;
+    const t = tab === 'trimmed' ? spaceCut(c) : null;
     text.append(h('b', '', clipTitle(c)), h('span', '', t ? `Keeps ${fmtLen(t.len)} of ${fmtLen(t.dur)}` : `${c.gameName}  ·  ${fmtDay(c.date)}${c.duration ? '  ·  ' + fmtLen(c.duration) : ''}`));
     el.append(tick, pic, text);
     if (t) {
       const bar = h('span', 'sp-bar'), part = h('span'); part.style.left = t.a * 100 + '%'; part.style.width = Math.max(1.5, (t.b - t.a) * 100) + '%'; bar.append(part);
-      el.append(bar); size.append(h('b', '', `${fmtSize(c.size)} → ${fmtSize(keptPart(c))}`), h('span', '', `frees about ${fmtSize(frees(c))}`));
+      el.append(bar); size.append(h('b', '', `${fmtSize(c.size)} → ${fmtSize(spaceKeeps(c))}`), h('span', '', `frees about ${fmtSize(frees(c))}`));
     } else size.append(h('b', '', fmtSize(c.size)));
     el.append(size);
     el.onclick = () => { if (busy) return; note = ''; const s = picked[tab]; if (s.has(c.path)) s.delete(c.path); else s.add(c.path); const x = s.has(c.path); el.classList.toggle('on', x); el.setAttribute('aria-checked', x); footer(); };
@@ -356,7 +367,7 @@ async function freeSpaceBox(start = 'trimmed') {
     el.append(text, size, back);
     return el;
   }
-  const chosen = () => kinds[tab].get().filter(c => picked[tab].has(c.path));
+  const chosen = () => SPACE[tab].get(no).filter(c => picked[tab].has(c.path));
   function footer(progress) {
     const say = h('div', 'sp-say'), cs = tab === 'kept' ? [] : chosen();
     const btn = (text, cls, run, off) => { const b = h('button', 'mbtn ' + cls, text); b.disabled = !!off; b.onclick = run; return b; };
@@ -395,13 +406,13 @@ async function freeSpaceBox(start = 'trimmed') {
   spaceStep = p => { if (step) step(p); };
   spaceDraw = () => { if (list.isConnected && !busy) draw(); };
   function draw() {
-    const names = Object.entries(kinds).map(([k, v]) => [k, v.name]).concat(kept.length || tab === 'kept' ? [['kept', `Kept originals (${kept.length})`]] : []);
+    const names = Object.entries(SPACE).map(([k, v]) => [k, v.name]).concat(kept.length || tab === 'kept' ? [['kept', `Kept originals (${kept.length})`]] : []);
     tabs.replaceChildren(...names.map(([k, name]) => { const b = h('button', 'chip' + (k === tab ? ' on' : ''), name); b.onclick = () => { if (busy || k === tab) return; tab = k; note = ''; draw(); list.scrollTop = 0; }; return b; }));
     pics.disconnect();
     if (tab === 'kept') { list.replaceChildren(...(kept.length ? kept.map(keptRow) : [h('div', 'sp-none', 'No originals are kept.')])); footer(); return; }
-    const got = kinds[tab].get(), shown = got.slice(0, SPACE_ROWS);
+    const got = SPACE[tab].get(no), shown = got.slice(0, SPACE_ROWS);
     for (const p of [...picked[tab]]) if (!shown.some(c => c.path === p)) picked[tab].delete(p);
-    list.replaceChildren(...(shown.length ? shown.map(row) : [h('div', 'sp-none', kinds[tab].none)]));
+    list.replaceChildren(...(shown.length ? shown.map(row) : [h('div', 'sp-none', SPACE[tab].none)]));
     if (got.length > shown.length) list.append(h('div', 'sp-none', `The first ${SPACE_ROWS} of ${got.length}.`));
     if (shown.length > 1) {
       const every = shown.every(c => picked[tab].has(c.path)), b = h('button', 'linkbtn', every ? 'Select none' : 'Select all');
@@ -417,9 +428,9 @@ async function freeSpaceBox(start = 'trimmed') {
     draw();
   }
   list.append(h('div', 'sp-none', 'Looking...'));
-  const [o, chk] = await Promise.all([T.spaceOriginals(), T.spaceCheck(all().filter(cut).map(c => c.path))]);
+  const [o, not] = await Promise.all([T.spaceOriginals(), spaceNo()]);
   if (o.ok) kept = o.list;
-  if (chk.ok) no = chk.no;
+  no = not;
   draw();
 }
 let spaceStep = null, spaceDraw = null;
@@ -449,6 +460,7 @@ function dialog(title, cls = '', stay = null) {
     if (focusHolds[focusHolds.length - 1] !== ov) return; // a question is open on top of it
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') { e.preventDefault(); done(); } e.stopPropagation(); return; }
     e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); done(); }
+    else if (cls === 'space' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !e.repeat) { e.preventDefault(); undoLast(); } // (it deletes clips too)
   };
   document.addEventListener('keydown', key, true);
   x.onclick = done;
@@ -513,7 +525,7 @@ function aboutBox() {
 
 function shortcutsBox() {
   if (document.querySelector('.modal .keys')) return;
-  const rows = [['Ctrl+O', 'Open a video'], ['Ctrl+V', 'Open a video copied in File Explorer'], ['Ctrl+F', 'Search'], ['Ctrl+A', 'Select all clips'], ['Ctrl+C', 'Copy the selected clips, or the one under the mouse'], ['Delete', 'Delete the selected clips, or the one under the mouse'], ['F2', 'Rename the clip under the mouse'],
+  const rows = [['Ctrl+O', 'Open a video'], ['Ctrl+V', 'Open a video copied in File Explorer'], ['Ctrl+F', 'Search'], ['Ctrl+A', 'Select all clips'], ['Ctrl+C', 'Copy the selected clips, or the one under the mouse'], ['Delete', 'Delete the selected clips, or the one under the mouse'], ['Ctrl+Z', 'Undo a delete, right after it'], ['F2', 'Rename the clip under the mouse'],
     ['Alt+Left / Right', 'Back / forward'], ['Ctrl+B', 'Show / hide Your Library'], ['Ctrl+,', 'Settings'], ['Ctrl+= / - / 0', 'Zoom in / out / actual size'], ['F11', 'Full screen'], ['Ctrl+/', 'This list'],
     ['', 'In the editor'], ...(window.qtKeys ? window.qtKeys() : [])];
   const grid = h('div', 'keys');
@@ -541,6 +553,7 @@ $('appmenu').onclick = e => {
       { text: 'Exit', hint: 'Alt+F4', run: () => window.close() },
     ] },
     { text: 'Edit', sub: [
+      ...(ed ? [] : [{ text: 'Undo', hint: 'Ctrl+Z', run: undoLast, disabled: !undos.length }, '-']),
       { text: ed ? 'Copy Video' : sel.length > 1 ? `Copy ${sel.length} Videos` : 'Copy Video', hint: 'Ctrl+C', run: () => (ed ? q.copy() : copyClips(sel)), disabled: !ed && !sel.length },
       { text: 'Paste Video', hint: 'Ctrl+V', run: () => T.clipboardFile().then(openResult) },
       { text: 'Delete', hint: 'Del', run: () => trashClips(sel), disabled: ed || !sel.length },
@@ -1688,8 +1701,7 @@ async function changeGame(clips, game) {
   if (!list.length) return;
   await setGames(list.map(c => [c.path, game]), done => {
     const n = done.length === 1 ? '1 clip' : `${done.length} clips`, one = L.data.clips.find(c => samePathR(c.path, done[0][0]));
-    libToast(game || done.length === 1 ? `${n} moved to ${game ? (one && one.gameName) || game.name : (one && one.gameName) || 'its own game'}` : `${n} back under their own games`, '',
-      { text: 'Undo', run: () => setGames(done) });
+    undoable(game || done.length === 1 ? `${n} moved to ${game ? (one && one.gameName) || game.name : (one && one.gameName) || 'its own game'}` : `${n} back under their own games`, () => setGames(done));
   });
 }
 async function setGames(list, then) {
@@ -1897,10 +1909,20 @@ function showSel() {
   $('seljoin').hidden = list.length < 2;
   $('seljoin').disabled = list.length > JOIN_MAX;
   $('seljoin').title = list.length > JOIN_MAX ? `Up to ${JOIN_MAX} clips` : 'Make one video of these clips, in this order';
+  const big = list.some(c => madeSize(c) > discordBytes()), fav = list.length > 0 && list.every(c => c.fav);
+  $('selfit').hidden = !big;
+  $('selfit').lastChild.data = list.length > 1 ? 'Make Them Fit' : 'Make It Fit';
+  $('selfit').title = `Copy under ${discordSize()} (Discord)`;
+  $('selfav').title = fav ? 'Remove from Favorites' : 'Add to Favorites';
+  $('selfav').setAttribute('aria-label', $('selfav').title);
+  $('selfav').classList.toggle('on', fav);
+  setIco($('selfav').firstChild, fav ? 'starOn' : 'star');
   if (list.length) $('seltext').textContent = `${list.length} selected  ·  ${fmtSize(list.reduce((s, c) => s + c.size, 0))}`;
 }
 $('selall').onclick = selectAll;
 $('selcopy').onclick = () => copyClips(selected());
+$('selfit').onclick = () => fitClips(selected());
+$('selfav').onclick = () => { const list = selected(); setFav(list, !list.every(c => c.fav)); };
 $('seljoin').onclick = () => joinClips(inOrder());
 $('seldel').onclick = () => trashClips(selected());
 $('selclear').onclick = clearSel;
@@ -2657,52 +2679,52 @@ function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) 
 
 // false when the editor is still exporting one of them, and it should go on
 const mayDelete = async list => !window.qtMayDelete || window.qtMayDelete(list.map(c => c.path));
-// One clip for the Recycle Bin: no question, it goes from the library and the message offers Undo. The file
-// itself isn't touched until the message is gone, or Backstage closes.
+// Clips for the Recycle Bin go from the library at once and the message offers Undo. The files themselves aren't
+// touched until the message is gone, or Backstage closes.
 const goingAway = new Set();
 // closing: what's deleted goes now
 async function deleteNow() {
-  const g = toastGone;
-  toastGone = null;
-  if (g) g();
-  for (const t = Date.now(); goingAway.size && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
+  endUndos();
+  const n = goingAway.size, say = setTimeout(() => libToast(`Deleting ${plural(n, '1 clip', '# clips')}...`, null, { ms: 60e3 }), 400);
+  for (const t = Date.now(); goingAway.size && Date.now() - t < 5000 + n * 100;) await new Promise(r => setTimeout(r, 30));
+  clearTimeout(say);
 }
-async function deleteLater(c, leave) {
-  if (!(await mayDelete([c]))) return;
-  L.deleting = [c]; // (its new file name, when it was renamed in the editor)
+async function deleteLater(list, leave) {
+  if (!(await mayDelete(list))) return;
+  L.deleting = list; // (a clip renamed in the editor gets its new file name as it closes)
   if (leave) await leave();
-  if (window.qtCloseTabsFor) await window.qtCloseTabsFor([c.path], []);
+  if (window.qtCloseTabsFor) await window.qtCloseTabsFor(list.map(c => c.path), []);
   L.deleting = null;
-  if (goingAway.has(c.path)) return;
-  const at = L.data.clips.indexOf(c), path = c.path;
-  goingAway.add(path); L.sel.delete(path);
-  L.data.clips = L.data.clips.filter(x => x !== c && x.path !== path);
+  const place = new Map(L.data.clips.map((c, i) => [c.path, i]));
+  const going = list.filter(c => !goingAway.has(c.path)).map(c => ({ c, path: c.path, at: place.get(c.path) || 0 })).sort((a, b) => a.at - b.at);
+  if (!going.length) return;
+  for (const g of going) { goingAway.add(g.path); L.sel.delete(g.path); }
+  L.data.clips = L.data.clips.filter(x => !goingAway.has(x.path));
   L.mine++; renderLibrary(true); showSel();
-  libToast(`Deleted ${clipTitle(c)}.${inDraft(path) ? ' A draft uses it.' : ''}`, null, {
-    text: 'Undo',
-    run: () => {
-      goingAway.delete(path);
-      if (!L.data.clips.some(x => x.path === path)) L.data.clips.splice(at < 0 ? 0 : at, 0, c);
-      L.mine++; renderLibrary(true);
-      if (spaceDraw) spaceDraw(); // (deleted in Free Up Space: back in its list)
-      if (window.qtIsOpen && window.qtIsOpen()) window.qtJoin.back(c); // (it was one of the combined clips)
-      if (leave && window.qtIsOpen()) openQuickTrim(c); // deleted in the editor: it opens again
-    },
-    gone: async () => {
-      const r = await T.libTrash([path], true, 'recycle');
-      goingAway.delete(path); L.mine++;
-      const why = r.ok ? (r.failed || []).join('; ') : r.error;
-      if (!why) return;
-      await loadLibrary(); // it's still there: back in the library
-      if (L.data.clips.some(x => x.path === path)) libToast(`Couldn't delete: ${why}`, 'err');
-    },
+  const one = going.length === 1 && going[0];
+  undoable(one ? `Deleted ${clipTitle(one.c)}.${inDraft(one.path) ? ' A draft uses it.' : ''}` : `Deleted ${going.length} clips.`, () => {
+    const here = new Set(L.data.clips.map(x => x.path));
+    for (const g of going) { goingAway.delete(g.path); if (!here.has(g.path)) L.data.clips.splice(g.at, 0, g.c); }
+    L.mine++; renderLibrary(true);
+    if (spaceDraw) spaceDraw(); // (deleted in Free Up Space: back in its list)
+    if (window.qtIsOpen && window.qtIsOpen()) for (const g of going) window.qtJoin.back(g.c); // (one of the combined clips)
+    if (leave && one && window.qtIsOpen()) openQuickTrim(one.c); // deleted in the editor: it opens again
+  }, async () => {
+    const paths = going.map(g => g.path), r = await T.libTrash(paths, true, 'recycle');
+    for (const p of paths) goingAway.delete(p);
+    L.mine++; binnedAt = Date.now();
+    const why = r.ok ? r.failed || [] : [r.error];
+    if (!why.length) return;
+    L.sig = null; // (shown again even when the folder is as it was before)
+    await loadLibrary(); // still there: back in the library
+    if (L.data.clips.some(x => paths.includes(x.path))) libToast(`Couldn't delete: ${why.slice(0, 2).join('; ')}${why.length > 2 ? `; and ${why.length - 2} more` : ''}`, 'err');
   });
 }
 // leave: called once it's going to happen (the editor opens another clip first)
 async function trashClips(list, leave) {
   if (!list.length) return;
   stopPreview();
-  if (list.length === 1 && L.deleteMode !== 'delete') return deleteLater(list[0], leave);
+  if (list.length === 1 && L.deleteMode !== 'delete') return deleteLater(list, leave);
   const n = list.length, size = fmtSize(list.reduce((s, c) => s + c.size, 0)), used = list.filter(c => inDraft(c.path)).length;
   if (!(await confirmBox({
     title: n === 1 ? 'Delete this clip?' : `Delete ${n} clips?`,
@@ -2710,7 +2732,9 @@ async function trashClips(list, leave) {
     body: (L.deleteMode === 'delete'
       ? (n === 1 ? `The clip (${size}) will be permanently deleted.` : `${n} clips (${size}) will be permanently deleted.`)
       : `This moves ${n} clips (${size}) to the Recycle Bin, so you can still get them back.`) + (used ? (n === 1 ? ' A draft uses it.' : ` ${used === 1 ? 'One of them is' : `${used} of them are`} used in a draft.`) : ''),
-  })) || !(await mayDelete(list))) return;
+  }))) return;
+  if (L.deleteMode !== 'delete') return deleteLater(list, leave);
+  if (!(await mayDelete(list))) return;
   L.deleting = list; // (a clip renamed in the editor gets its new file name as it closes)
   if (leave) await leave();
   if (window.qtCloseTabsFor) await window.qtCloseTabsFor(list.map(c => c.path), []);
@@ -2768,6 +2792,45 @@ function gameMenu(e, g) {
   openMenu(e.clientX, e.clientY, items);
 }
 
+// ---------- Undo for what was just done to clips ----------
+// Deleting clips or a draft, and Change Game. It has a message of its own, so another one never takes the Undo away.
+// The message shows the last thing done, and Ctrl+Z on Home does the same as its button; after that the one before it
+// can be undone. When the message goes, so does the chance: gone() is called for each then.
+const UNDO_MS = 8000, UNDO_OLD = 60e3; // (one after another for minutes: the older ones don't wait for the last)
+let undos = [], undoTimer = null, binnedAt = 0;
+function undoable(text, run, gone) {
+  const now = Date.now(), old = undos.filter(u => now - u.t > UNDO_OLD);
+  undos = undos.filter(u => !old.includes(u)).concat({ text, run, gone, t: now });
+  showUndo();
+  for (const u of old) if (u.gone) u.gone();
+}
+function showUndo() {
+  const t = $('undotoast'), u = undos[undos.length - 1];
+  clearTimeout(undoTimer);
+  if (u) {
+    const b = h('button', 'toastbtn', 'Undo');
+    if (!(window.qtIsOpen && window.qtIsOpen())) b.title = 'Undo (Ctrl+Z)';
+    b.onclick = e => { e.stopPropagation(); hideTip(); undoLast(); };
+    t.replaceChildren(u.text, b);
+    undoTimer = setTimeout(endUndos, UNDO_MS);
+  } else for (const b of t.querySelectorAll('button')) b.remove(); // (its text fades out)
+  t.className = u ? 'show act' : '';
+  $('libtoast').style.setProperty('--up', u ? t.offsetHeight + 8 + 'px' : '0px'); // other messages show above it
+}
+function undoLast() {
+  const u = undos.pop();
+  if (!u) return false;
+  showUndo();
+  u.run();
+  return true;
+}
+function endUndos() {
+  const all = undos;
+  undos = [];
+  showUndo();
+  for (const u of all) if (u.gone) u.gone();
+}
+
 let toastTimer = null;
 let toastGone = null;
 // act: { ms } how long it stays, and a button in it { text, run, gone }: gone() is called when the message goes away (its time
@@ -2823,6 +2886,8 @@ $('libsort').onclick = e => {
 // The clip a key like Delete or F2 is about when none is selected: the card under the mouse, or the one
 // reached with the keyboard (its ring shows). A card that only has the focus because it was clicked shows nothing
 // of that, so with the mouse somewhere else no key is about it.
+let typedAt = 0; // when something was last typed in a box
+window.addEventListener('input', () => { typedAt = Date.now(); }, true);
 let byTab = false, byKey = null; // byKey: what got the focus with the keyboard
 window.addEventListener('focusin', e => { byKey = MK.used ? e.target : null; });
 window.addEventListener('keydown', e => { if (e.key === 'Tab') byTab = true; }, true);
@@ -2845,6 +2910,12 @@ function libKey(e) {
   if (ctrl && k === 'f') { e.preventDefault(); $('libsearch').focus(); $('libsearch').select(); return true; }
   const typing = e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT';
   if (!typing && ctrl && k === 'a') { e.preventDefault(); selectAll(); return true; }
+  // (the search box keeps its own Ctrl+Z, unless something was deleted since the last letter)
+  if (ctrl && k === 'z' && !e.shiftKey && !e.altKey && (!typing || (undos.length && undos[undos.length - 1].t > typedAt))) {
+    e.preventDefault();
+    if (!e.repeat && !undoLast() && Date.now() - binnedAt < 60e3) libToast('Too late to undo. It\'s in the Recycle Bin.');
+    return true;
+  }
   if (!typing && k === 'delete') {
     e.preventDefault();
     const c = keyClip();
@@ -3114,7 +3185,7 @@ async function renderSettings() {
   L.deleteMode = r.deleteMode;
   const dls = section('library', 'Deleting', 'What Delete does with clips and game folders.');
   const dlc = h('div', 'setcard');
-  for (const [id, name, note] of [['recycle', 'Move to the Recycle Bin', 'You can still get them back from there. A single clip goes without asking and can be undone.'], ['delete', 'Delete permanently', 'Gone right away, and the space is freed. They can\'t be brought back.']]) {
+  for (const [id, name, note] of [['recycle', 'Move to the Recycle Bin', 'You can still get them back from there, or with Undo (Ctrl+Z) right after. A single clip goes without asking.'], ['delete', 'Delete permanently', 'Gone right away, and the space is freed. They can\'t be brought back.']]) {
     const row = h('button', 'setrow setopt' + (r.deleteMode === id ? ' on' : ''));
     const t = h('div', 'settext'); t.append(h('div', 'setname', name), h('div', 'setpath wrap', note));
     row.append(h('span', 'radio'), t);
@@ -3122,6 +3193,31 @@ async function renderSettings() {
     dlc.append(row);
   }
   dls.append(dlc);
+
+  // Free Up Space, with how much there is to free, and the originals it kept
+  const fus = section('library', 'Free up space', 'Shorten clips to the part you trimmed, or clear out long and old ones. You pick which. Favorites and clips in drafts are never listed.');
+  const fuc = h('div', 'setcard'), fur = h('div', 'setrow'), fut = h('div', 'settext', 'Checking...'), fub = h('button', 'btn sm ghost', 'Free Up Space...');
+  fub.onclick = () => { closeSettings(); freeSpaceBox(); };
+  fur.append(fut, fub); fuc.append(fur); fus.append(fuc);
+  (async () => {
+    if (!L.data) await loadLibrary();
+    const no = await spaceNo(), each = new Map(), parts = [];
+    if (!fut.isConnected) return;
+    for (const k of Object.values(SPACE)) {
+      const list = k.get(no);
+      if (list.length) parts.push(`${k.name}: ${fmtSize(list.reduce((n, c) => n + k.frees(c), 0))}`);
+      for (const c of list) each.set(c.path, Math.max(each.get(c.path) || 0, k.frees(c))); // (in two lists: counted once)
+    }
+    fut.replaceChildren(h('div', 'setname', parts.length ? `Up to ${fmtSize([...each.values()].reduce((a, b) => a + b, 0))} to free` : 'Nothing to free right now'));
+    if (parts.length) fut.append(h('div', 'setpath wrap', parts.join('  ·  ')));
+  })();
+  T.spaceOriginals().then(o => {
+    if (!o.ok || !o.list.length || !fuc.isConnected) return;
+    const row = h('div', 'setrow'), t = h('div', 'settext'), b = h('button', 'btn sm ghost', 'Show');
+    t.append(h('div', 'setname', `${plural(o.list.length, '1 original', '# originals')} kept, ${fmtSize(o.list.reduce((n, x) => n + x.size, 0))}`), h('div', 'setpath wrap', 'Whole clips from before they were shortened. They take up space until you delete them.'));
+    b.onclick = () => { closeSettings(); freeSpaceBox('kept'); };
+    row.append(t, b); fuc.append(row);
+  });
 
   // saving edits made in the editor's Edit view (Trim always saves as you go)
   L.editSave = r.editSave;
@@ -3197,17 +3293,6 @@ async function renderSettings() {
       };
       erow.append(b);
     }
-  });
-
-  // originals kept by Free Up Space
-  T.spaceOriginals().then(o => {
-    if (!o.ok || !o.list.length || !es.isConnected) return;
-    const s = section('library', 'Kept originals', 'Whole clips set aside by Free Up Space (in the File menu). They take up space until you delete them.');
-    const c = h('div', 'setcard'), r = h('div', 'setrow'), t = h('div', 'settext'), b = h('button', 'btn sm ghost', 'Show');
-    t.append(h('div', 'setname', `${plural(o.list.length, '1 original', '# originals')}, ${fmtSize(o.list.reduce((n, x) => n + x.size, 0))}`));
-    b.onclick = () => { closeSettings(); freeSpaceBox('kept'); };
-    r.append(t, b); c.append(r); s.append(c);
-    es.after(s);
   });
 
   // help add recording software (optional)

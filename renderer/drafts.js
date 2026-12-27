@@ -166,7 +166,7 @@ function deleteDraft(r) {
   const name = draftName(r);
   dropDraft(r.id);
   renderGrid(false, true);
-  libToast(`Deleted ${name}. Its clips are still there.`, null, { text: 'Undo', run: () => { saveDraft(r); renderGrid(false, true); } });
+  undoable(`Deleted ${name}. Its clips are still there.`, () => { saveDraft(r); renderGrid(false, true); });
 }
 // back to where it was left
 function openDraft(r) {

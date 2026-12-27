@@ -3570,7 +3570,7 @@ async function trashAll(list) {
   return { trashed: done, failed };
 }
 // Settings > Deleting: 'recycle' (default) moves clips and game folders to the Recycle Bin,
-// 'delete' removes them for good. The app asks first with its own confirmation, except for one clip going to the bin (its message has Undo).
+// 'delete' removes them for good. The app asks first with its own confirmation, except for one clip going to the bin (the message has Undo).
 const deleteMode = () => (readSettings().deleteMode === 'delete' ? 'delete' : 'recycle');
 // how 'recycle': the Recycle Bin whatever the setting says by now
 async function deleteAll(list, how) {
@@ -3585,9 +3585,13 @@ async function deleteAll(list, how) {
 ipcMain.handle('lib-trash', wrap(async (_e, paths, confirmed, how) => {
   const list = (Array.isArray(paths) ? paths : [paths]).filter(p => inLibrary(p) && fs.existsSync(p) && fs.statSync(p).isFile());
   if (!list.length) throw new Error("Those clips aren't there anymore.");
-  if (list.some(p => qtFiles.has(editKey(p)))) throw new Error('One of them is open. Close it first.');
+  const open = list.filter(p => qtFiles.has(editKey(p)));
+  if (open.length && how !== 'recycle') throw new Error('One of them is open. Close it first.');
   if (!confirmed) return { cancelled: true };
-  return deleteAll(list, how);
+  // (deleted a moment ago, and one was opened again since, through a draft: only that one stays)
+  const r = await deleteAll(list.filter(p => !open.includes(p)), how);
+  r.failed.push(...open.map(p => path.basename(p) + ': it is open'));
+  return r;
 }));
 // a game's folder(s), e.g. "Peak" and "peak.exe" - only folders inside a clips folder, never
 // the clips folder itself
