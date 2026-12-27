@@ -42,15 +42,15 @@ const { launch, checker, OUT, FF } = require('./helpers');
     check(/window crashed/.test(fs.readFileSync(path.join(ud, 'logs', 'app.log'), 'utf8')), 'and it is in the log');
     await open();
     // (a fast graphics card can be done by now: then a second export may start, and there's nothing to check)
-    if (await page('window.exportLeft')) {
-      await page("document.getElementById('qtsave').click()"); await sleep(400);
-      const st = await page("document.getElementById('qtstatus').textContent");
-      check(!(await page('window.exportLeft')) || /still running/.test(st), "another export can't start next to it", st);
-    } else console.log('  (the export was done before the editor opened: the check that no second one starts was skipped)');
-    const end = await until(`/is done|didn't finish/.test(${toast}) && (${toast})`, 240000);
-    check(/The export from before the restart is done/.test(end), 'the export finishes, and the new page says so', end);
+    if (await page('X.list.length')) {
+      check(/^Exporting/.test(await page("document.getElementById('qtstatus').textContent")), 'and the clip shows it when it is opened again');
+      await page("T.qtExport({ path: window.qtActivePath(), start: 1, end: 3, as: 'audio', dest: 'save', audio: {}, fx: null, speed: 1 }).then(r => { window.second = r; })"); await sleep(600);
+      check(!(await page('X.list.length')) || (await page('!window.second && X.list.map(j => j.waiting).join()')) === 'false,true', 'another export waits for it', await page('X.list'));
+    } else console.log('  (the export was done before the editor opened: the check that a second one waits was skipped)');
+    const end = await until(`/^Exported|^Couldn/.test(${toast}) && (${toast})`, 240000);
+    check(/^Exported .*\.mp4/.test(end), 'the export finishes, and the new page says so', end);
     check(files().length === 1 && fs.statSync(path.join(ex, files()[0])).size > 100000, 'its file is there', files());
-    check(await page('window.exportLeft') === false, 'then exporting works again');
+    check(await until('!X.list.length') && await page('window.exportLeft') === false, 'then nothing is left');
     check(await page("window.trimmer.settingsGet().then(r => r.ok)"), 'the new page can talk to the app');
 
     // ---- again soon after ----

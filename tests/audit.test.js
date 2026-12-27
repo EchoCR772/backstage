@@ -83,7 +83,7 @@ const { check, done } = checker('audit');
     // Copy Audio on another card while this clip is exported (made again from start to end): stopping one leaves the other
     await w.evaluate(() => { window.done1 = null; T.qtExport({ path: window.qtActivePath(), start: 0, end: 20, as: 'video', dest: 'save', audio: {}, speed: 0.25 }).then(r => { window.done1 = r; }); });
     await wait(400);
-    const a = await w.evaluate(async () => { const p = T.copyAudio(L.data.clips[2].path); T.cancel(); return p; });
+    const a = await w.evaluate(async () => { const p = T.copyAudio(L.data.clips[2].path); T.exportsStop(); return p; });
     check(a.ok && !a.cancelled && a.size > 0, 'Cancel stops the export, not the sound being copied', a);
     check(await w.waitForFunction(() => window.done1 && window.done1.cancelled, null, { timeout: 10000 }).then(() => true, () => false), 'and the export has stopped', await w.evaluate(() => window.done1));
 

@@ -46,6 +46,9 @@ contextBridge.exposeInMainWorld('trimmer', {
   qtEditNow: (p, e) => ipcRenderer.sendSync('qt-edit-now', p, e), // the window is closing
   qtExport: o => ipcRenderer.invoke('qt-export', o),
   qtJoin: o => ipcRenderer.invoke('qt-join', o),
+  exports: () => ipcRenderer.invoke('exports'),
+  exportsStop: ids => ipcRenderer.invoke('exports-stop', ids), // none given: all of them
+  onExports: cb => ipcRenderer.on('exports', (_e, list) => cb(list)),
   combined: () => ipcRenderer.invoke('combined'),
   combinedSave: r => ipcRenderer.invoke('combined-save', r),
   combinedNow: r => ipcRenderer.sendSync('combined-now', r), // the window is closing

@@ -93,7 +93,7 @@ const { launch, checker, FIX, OUT, gopLibrary } = require('./helpers');
     await open(); await key('Control+f', 500);
     check(!(await isOpen()) && await w.evaluate(() => document.activeElement.id) === 'libsearch', 'Ctrl+F in the editor goes to the search box');
     await open(); await w.click('.qt-speed .chip:has-text("0.25")'); await wait(300);
-    await w.click('#qtsave'); await wait(150); await key('Escape', 0);
+    await w.click('#qtsave'); await key('Escape', 0); await w.click('.qt-working .btn');
     await w.waitForFunction(() => /stopped|Exported/i.test(document.getElementById('qtstatus').textContent), null, { timeout: 20000 });
     check(/^Export stopped/.test(await w.$eval('#qtstatus', e => e.textContent)), 'stopping an export says so', await w.$eval('#qtstatus', e => e.textContent));
     await w.click('.qt-speed .chip:has-text("1×")'); await wait(300);

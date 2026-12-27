@@ -86,7 +86,7 @@ async function files(w, ex) {
   const before = fs.readdirSync(ex).length;
   const p = join({ paths: Array(12).fill(file.red), dest: 'save' });
   await w.waitForTimeout(900);
-  await w.evaluate(() => T.cancel());
+  await w.evaluate(() => T.exportsStop());
   r = await p;
   check(r.ok && r.cancelled && fs.readdirSync(ex).length === before, 'stopping leaves nothing behind', [r, fs.readdirSync(ex)]);
   await w.waitForTimeout(300);

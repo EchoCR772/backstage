@@ -796,8 +796,9 @@ export function createJoin(ctx) {
     resume, placed: () => { J.at = J.next = null; },
     // to be made: which one it is (its file is marked with that) and its name
     rec: () => { store(); return J.rec ? { id: J.rec.id, name: J.rec.name } : {}; },
-    // an exported video: no draft any more
-    exported: () => { if (!J.rec || !joined()) return; store(); J.rec.done = true; const r = D.list.find(x => x.id === J.rec.id); if (r) saveDraft({ ...r, done: true }); },
+    id: () => (joined() && J.rec ? J.rec.id : null),
+    // the saved one is as it is here now, when it's the one that's open
+    sync: id => { if (J.rec && J.rec.id === id) store(); },
     // the open clip is about to be put away, or (now) the window is closing: also where it was left
     keepPlace: now => { if (!joined()) return; ctx.save(); store(true, now); },
     // a draft made from its card
@@ -805,7 +806,7 @@ export function createJoin(ctx) {
       const items = r.items.flatMap(x => { const c = draftClip(x.path); return c ? [entry(c, draftEdit(x, c))] : []; });
       return { id: r.id, name: r.name, paths: items.map(x => x.clip.path), edits: await forExport(items) };
     },
-    // it was made from its card meanwhile
+    // it was exported meanwhile
     doneElsewhere: id => { if (J.rec && J.rec.id === id) J.rec.done = true; },
     // for main's qt-join: undefined is the clip as it's saved
     edits: () => J.items.map(x => x.edit),

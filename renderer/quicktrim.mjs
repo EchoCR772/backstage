@@ -163,10 +163,11 @@ function showEditor(on) {
   if (!on) L.wide = false;
   squeeze();
   sideMode();
+  showExports();
 }
 
 async function closeTab(tab, quiet) {
-  if (Q.exporting && tab === Q.loaded) await stopExport(); // (its clip is being deleted: leaving has asked before)
+  if (Q.exporting && tab === Q.loaded) await stopExport(); // (a copy: its clip is being deleted, and leaving has asked before)
   const i = Q.tabs.indexOf(tab);
   if (i < 0) return;
   if (!quiet && tab === Q.tab) JN.keepPlace();
@@ -188,6 +189,8 @@ async function closeTab(tab, quiet) {
 window.qtCloseTabsFor = async (paths, dirs) => {
   const under = p => paths.some(x => samePathR(x, p)) || dirs.some(d => String(p).toLowerCase().startsWith(String(d).toLowerCase().replace(/[\\/]+$/, '') + (d.includes('\\') ? '\\' : '/')));
   for (const p of H.outside.keys()) if (under(p)) H.outside.delete(p);
+  const made = exportsUsing(under);
+  if (made.length) await stopExports(made); // (asked before: mayStopExports)
   await JN.gone(under);
   for (const t of Q.tabs.slice()) if (under(t.clip.path)) await closeTab(t);
 };
@@ -202,6 +205,7 @@ async function load(tab, el) {
   showHead();
   renderClipList();
   status('');
+  showExports(); // (its own export, or the last clip's)
   $('qtmsg').textContent = '';
   $('qtaudio').replaceChildren();
   clearCanvas($('qtstrip'));
@@ -562,9 +566,9 @@ async function backToTrim() {
   }
   setLevel('trim');
 }
-// Leaving would stop an export that's running, so it asks first. A quick copy is given a moment to finish.
+// Leaving would stop a copy that's being made, so it asks first. A quick one is given a moment to finish. An export goes
+// on by itself (exports.js): only the moment it takes to save the clip and hand it over is waited for.
 const EXPORT_STOPS = {
-  export: ['Stop the export?', 'The clip is still being exported. Leaving now stops it.', 'Keep Exporting'],
   copy: ['Stop copying?', "The clip isn't copied yet. Leaving now stops it.", 'Keep Copying'],
   replace: ['Stop replacing the original?', 'The trimmed clip is still being made. Leaving now stops it, and the original stays as it is.', 'Keep Going'],
 };
@@ -572,9 +576,9 @@ const exportOver = async ms => { const t = Date.now(); while (Q.exporting && Dat
 async function stopExport() { T.cancel(); await exportOver(5000); }
 let asking = null; // one question at a time (Back pressed twice)
 async function mayStop(deleting) {
-  if (await exportOver(400)) return true;
+  if (await exportOver(Q.exporting === 'export' ? 10000 : 400)) return true;
   if (asking) return false;
-  const [title, body, keep] = EXPORT_STOPS[Q.exporting] || EXPORT_STOPS.export;
+  const [title, body, keep] = EXPORT_STOPS[Q.exporting] || EXPORT_STOPS.copy;
   asking = choiceBox({ title, body: deleting ? body.replace(/Leaving now.*/, 'Deleting it now stops that.') : body, focus: 0,
     buttons: [{ text: keep, value: null }, { text: deleting ? 'Stop and Delete' : 'Stop and Leave', value: 'stop', cls: 'danger' }] });
   const v = await asking;
@@ -582,7 +586,7 @@ async function mayStop(deleting) {
   if (v && Q.exporting) await stopExport();
   return !!v;
 }
-// clips about to be deleted: asks when one of them is being exported or copied (the open clip, or one joined to it)
+// clips about to be deleted: asks when one of them is being copied (the open clip, or one joined to it)
 window.qtMayDelete = async paths => !Q.exporting || !Q.clip || !paths.some(p => samePathR(p, Q.clip.path) || (JN.on() && JN.has(p))) || mayStop(true);
 // before switching clips or leaving the editor: true when it's fine to go
 async function canLeave() {
@@ -1561,45 +1565,79 @@ T.onQtProgress(p => {
   const n = $('qtstatus').querySelector('.qt-pct');
   if (n) n.textContent = Math.round(p * 100) + '%';
 });
-const working = text => {
+const working = (text, stop) => {
   const w = h('span', 'qt-working'), b = h('button', 'btn sm', 'Cancel');
-  b.title = 'Stop (Esc)';
-  b.onclick = () => { b.disabled = true; T.cancel(); };
+  b.title = stop ? 'Stop' : 'Stop (Esc)';
+  b.onclick = () => { b.disabled = true; (stop || T.cancel)(); };
   w.append(h('span', 'qt-spin'), h('span', '', text + ' '), h('span', 'qt-pct', ''), b);
   status([w]);
+  return w;
+};
+// The open clip's export, beside its button: it goes on while the clip is changed, and the title bar has it once another
+// clip is open. Any other message goes first; this one is back with the next step of the export.
+const openOne = () => (Q.visible && Q.loaded && Q.clip ? { path: Q.clip.path, draft: JN.on() ? JN.id() : null } : null);
+const isOpenOne = (o, x) => !!o && (x.draft || null) === o.draft && (!!o.draft || samePathR(x.path, o.path));
+X.here = () => { const o = openOne(); return (o && X.list.filter(j => isOpenOne(o, j)).pop()) || null; };
+window.qtExports = () => {
+  const o = openOne(), s = $('qtstatus'), j = X.here() || (o && [...X.asked.values()].find(a => !a.seen && !a.quiet && isOpenOne(o, a)));
+  let w = s.querySelector('.qt-working.own');
+  if (Q.exporting) return;
+  if (!j) { if (w) { status(''); $('qtbar').hidden = true; } return; }
+  if (w && w.dataset.id && String(j.id) !== w.dataset.id) { status(''); w = null; } // (the clip's other export)
+  if (!w) {
+    if (s.textContent) { $('qtbar').hidden = true; return; }
+    w = working('', async () => { for (const t = Date.now(); !X.here() && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30)); if (X.here()) stopExports([X.here()]); });
+    w.classList.add('own');
+  }
+  if (j.id) w.dataset.id = j.id;
+  w.children[1].textContent = j.waiting ? 'Waiting for the export before it... ' : j.clips > 1 ? `Combining ${j.clips} clips... ` : 'Exporting... ';
+  w.querySelector('.qt-pct').textContent = j.waiting || !j.p ? '' : Math.round(j.p * 100) + '%';
+  $('qtbar').hidden = false; $('qtbar').value = j.p || 0;
 };
 
 // ---------- copy / export ----------
 // one from before the page started again (see the end of library.js)
-const leftRunning = () => { if (window.exportLeft) status('The export from before the restart is still running. Try again in a moment.', '', 5000); return window.exportLeft; };
+const leftRunning = () => { if (window.exportLeft) status('What was being made before the restart is still running. Try again in a moment.', '', 5000); return window.exportLeft; };
 async function exportAs(as, dest, target, soundboard) {
-  if (!Q.loaded || !Q.info || Q.exporting || leftRunning()) return;
-  if (D.job) { status('A draft is still being made. Try again in a moment.', '', 5000); return; } // (from its card)
-  pause();
+  const file = dest !== 'clipboard'; // (goes on by itself; a copy is waited for)
+  if (!Q.loaded || !Q.info || Q.exporting || (!file && leftRunning())) return;
+  if (D.job && !file) { status('A draft is still being made. Try again in a moment.', '', 5000); return; } // (from its card)
+  if (!file) pause();
   const joined = JN.on() ? JN.items() : null; // the strip's clips as one video, or this clip
-  Q.exporting = dest === 'clipboard' ? 'copy' : 'export'; // (before anything is waited for: a double-click made two files)
+  Q.exporting = file ? 'export' : 'copy'; // (before anything is waited for: a double-click made two files)
   $('qt').classList.add('busy');
   if (!Q.saveTimer) Q.saveTimer = -1; // make sure the effects' pictures are saved
   await flushSave();
   // Copy Video is usually ready already; only show progress if it takes a moment
-  const slow = setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Combining ${joined.length} clips...` : dest === 'clipboard' ? `Making the ${as === 'audio' ? 'audio' : 'clip'}...` : 'Exporting...'); }, dest === 'clipboard' && !target ? 250 : 0);
-  const r = joined ? await T.qtJoin({ paths: joined, ...JN.rec(), edits: await JN.forExport(), as, dest, target: target || 0 }) : await T.qtExport({ path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0, soundboard: !!soundboard });
+  const slow = file ? 0 : setTimeout(() => { $('qtbar').hidden = false; $('qtbar').value = 0; working(joined ? `Combining ${joined.length} clips...` : `Making the ${as === 'audio' ? 'audio' : 'clip'}...`); }, !target ? 250 : 0);
+  const rec = joined && JN.rec(), was = rec && rec.id ? draftNow(rec.id) : null;
+  const o = joined ? { paths: joined, ...rec, edits: await JN.forExport(), as, dest, target: target || 0 } : { path: Q.clip.path, start: Q.tin, end: Q.tout, as, dest, audio: audioState(), fx: FX.state(), speed: Q.speed, target: target || 0, soundboard: !!soundboard };
+  if (file) { exportNow(o, was, soundboard); return; }
+  const r = await (joined ? T.qtJoin(o) : T.qtExport(o));
   clearTimeout(slow);
   Q.exporting = false;
   $('qt').classList.remove('busy');
   $('qtbar').hidden = true;
   if (!Q.loaded) return;
-  if (!r.ok) { done({ title: "Couldn't " + (dest === 'clipboard' ? 'copy it' : 'export it'), detail: r.error, cls: 'err', ms: 15000 }); return; }
-  if (r.cancelled) { status(dest === 'clipboard' ? 'Stopped. Nothing was copied.' : 'Export stopped.', '', 5000); return; }
-  const file = r.out.split(/[\\/]/).pop();
-  if (joined && dest !== 'clipboard' && as === 'video') JN.exported();
-  if (dest === 'clipboard') {
-    done({ title: as === 'audio' ? 'Audio copied' : 'Copied', detail: `${file}  ·  ${fmtSize(r.size)}`,
-      warn: r.size > discordBytes() && as !== 'audio' ? `Over ${discordSize()}: ${discordTier()[2]}.${target ? '' : ` Try Copy under ${discordSize()}.`}` : 'Paste into Discord with Ctrl+V.', ms: 9000 });
-  } else {
-    done({ title: soundboard ? 'Sound exported' : 'Exported', warn: soundboard ? 'Add it in Discord: Server Settings > Soundboard.' : '', detail: `${file}  ·  ${fmtSize(r.size)}`, actions: [{ text: 'Show in folder', run: () => T.reveal(r.out) }], ms: soundboard ? 20000 : 12000 });
-    if (L.data) L.dirty = true;
-  }
+  if (!r.ok) { done({ title: "Couldn't copy it", detail: r.error, cls: 'err', ms: 15000 }); return; }
+  if (r.cancelled) { status('Stopped. Nothing was copied.', '', 5000); return; }
+  done({ title: as === 'audio' ? 'Audio copied' : 'Copied', detail: `${r.out.split(/[\\/]/).pop()}  ·  ${fmtSize(r.size)}`,
+    warn: r.size > discordBytes() && as !== 'audio' ? `Over ${discordSize()}: ${discordTier()[2]}.${target ? '' : ` Try Copy under ${discordSize()}.`}` : 'Paste into Discord with Ctrl+V.', ms: 9000 });
+}
+// The clip as it is now is handed over, and the editor is free again. was: the draft as it is now (combined clips)
+async function exportNow(o, was, soundboard) {
+  const name = clipTitle(Q.clip), about = { path: o.paths ? o.paths[0] : o.path, draft: (o.paths && o.id) || null, clips: o.paths ? o.paths.length : 1, quiet: o.dest === 'saveas' };
+  Q.exporting = false;
+  $('qt').classList.remove('busy');
+  if (!about.quiet) status('');
+  const r = await exportFile(o, about);
+  if (!r) return;
+  if (o.paths && o.as === 'video' && r.ok && !r.cancelled) draftMade(o.id, was);
+  // (somewhere else by now, or busy with a copy: the message at the bottom of the window says it)
+  if (!isOpenOne(openOne(), about) || Q.exporting || FS.on) { exportEnded(r, name); return; }
+  if (r.cancelled) { status('Export stopped.', '', 5000); return; }
+  if (!r.ok) { done({ title: "Couldn't export it", detail: r.error, cls: 'err', ms: 15000 }); return; }
+  done({ title: soundboard ? 'Sound exported' : 'Exported', warn: soundboard ? 'Add it in Discord: Server Settings > Soundboard.' : '', detail: `${r.out.split(/[\\/]/).pop()}  ·  ${fmtSize(r.size)}`, actions: [{ text: 'Show in folder', run: () => T.reveal(r.out) }], ms: soundboard ? 20000 : 12000 });
 }
 $('qtcopy').onclick = () => exportAs('video', 'clipboard');
 $('qtsave').onclick = () => exportAs('video', 'save');
@@ -1608,6 +1646,7 @@ $('qtreveal').onclick = () => { if (Q.clip) T.libAction('reveal', Q.clip.path); 
 // replace the original with the trimmed clip (asks first)
 async function replaceOriginal() {
   if (!Q.loaded || !Q.info || Q.exporting || leftRunning()) return;
+  if (exportsUsing(p => samePathR(p, Q.clip.path)).length) { done({ title: "It's still being exported", detail: "Replace the original when that's done.", cls: 'err', ms: 6000 }); return; }
   const trimmed = Q.tin > 0.01 || Q.tout < Q.dur - 0.01;
   if (!trimmed) { done({ title: 'Nothing to replace', detail: 'Trim the clip first.', cls: 'err', ms: 5000 }); return; }
   if (FX.hasVisual()) { done({ title: 'Replace Original only trims', detail: 'Crop, zoom, text, parts cut out and the other picture effects need an export. Hide or remove them first.', cls: 'err', ms: 8000 }); return; }

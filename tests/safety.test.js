@@ -120,7 +120,7 @@ const orphan = put(lib, 'Peak/.Gone.replacing.mp4');
     check(!r6m.ok && !r6.ok && fs.existsSync(mp3) && fs.readFileSync(mp3).equals(song), "an export never lands on a sound it's using", r6);
     const keep = put(root, 'montage.mp4'), before = fs.readFileSync(keep);
     await saveAs(keep);
-    let p = T('qtExport', { ...slow, dest: 'saveas' }); await sleep(900); await T('cancel');
+    let p = T('qtExport', { ...slow, dest: 'saveas' }); await sleep(900); await T('exportsStop');
     let r = await p;
     check(r.cancelled && fs.existsSync(keep) && fs.readFileSync(keep).equals(before), 'a cancelled export leaves the file it would have replaced', r);
     r = await T('qtExport', { path: A, start: 2, end: 6, as: 'video', dest: 'saveas', audio: {} });
@@ -139,7 +139,7 @@ const orphan = put(lib, 'Peak/.Gone.replacing.mp4');
     // ---- cancel ----
     let t = Date.now(); p = T('qtExport', { ...slow, dest: 'temp' }); await sleep(900); await T('cancel'); r = await p;
     check(r.cancelled && Date.now() - t < 2500, 'Copy Video can be cancelled while the clip is being made', { r, ms: Date.now() - t });
-    t = Date.now(); p = T('qtExport', { ...slow, dest: 'save' }); await T('cancel'); r = await p;
+    t = Date.now(); p = T('qtExport', { ...slow, dest: 'save' }); await T('exportsStop'); r = await p;
     check(r.cancelled && Date.now() - t < 1500, 'cancelling right away works too', { r, ms: Date.now() - t });
 
     // ---- leaving a clip while it's being saved ----

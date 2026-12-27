@@ -176,12 +176,32 @@ function openDraft(r) {
 }
 
 // ---------- Copy and Export from a card ----------
+// An export takes a while, and the draft can be opened and changed meanwhile: then it's still a draft when it's done
+const draftNow = id => { const r = D.list.find(x => x.id === id); return r ? JSON.stringify(r.items.map(i => [i.path, i.edit])) : null; };
+function draftMade(id, was) {
+  window.qtJoin.sync(id);
+  if (was === null || draftNow(id) !== was) return;
+  window.qtJoin.doneElsewhere(id);
+  saveDraft({ ...D.list.find(x => x.id === id), done: true });
+  if (L.data) renderGrid(false, true);
+}
+async function exportDraft(r, n, target) {
+  const was = draftNow(r.id);
+  let o;
+  try { o = { ...await window.qtJoin.exportOf(r), as: 'video', dest: 'save', target: target || 0 }; } catch (e) { libToast(e.message, 'err'); return; }
+  const x = await exportFile(o, { path: o.paths[0], draft: r.id, clips: n });
+  if (!x) return;
+  if (x.ok && !x.cancelled) draftMade(r.id, was);
+  exportEnded(x, draftName(r));
+}
 async function makeDraft(r, dest, target) {
-  if (D.job) { libToast('Another one is still being made.', 'err'); return; }
-  if (window.exportLeft) { libToast('The export from before the restart is still running. Try again in a moment.', 'err'); return; }
+  const file = dest !== 'clipboard';
+  if (D.job && !file) { libToast('Another one is still being made.', 'err'); return; }
+  if (window.exportLeft && !file) { libToast('The export from before the restart is still running. Try again in a moment.', 'err'); return; }
   const gone = draftClips(r).filter(c => !c).length, n = r.items.length - gone;
   if (n < 2) { openDraft(r); return; } // (says so)
   if (gone && !(await confirmBox({ title: gone > 1 ? `${gone} clips are missing` : 'A clip is missing', body: `Go on with the other ${n}?`, ok: dest === 'clipboard' ? 'Copy' : 'Export', danger: false }))) return;
+  if (file) return exportDraft(r, n, target);
   const job = D.job = { p: 0 }, t = $('libtoast');
   const text = () => `Combining ${n} clips... ${Math.round(job.p * 100)}% `;
   job.show = p => {
@@ -194,17 +214,8 @@ async function makeDraft(r, dest, target) {
   try { x = await T.qtJoin({ ...await window.qtJoin.exportOf(r), as: 'video', dest, target: target || 0 }); } catch (e) { x = { ok: false, error: e.message }; }
   D.job = null;
   if (!x.ok) { libToast(x.error, 'err'); return; }
-  if (x.cancelled) { libToast(dest === 'clipboard' ? 'Stopped. Nothing was copied.' : 'Export stopped.'); return; }
-  if (dest === 'clipboard') {
-    libToast(x.size > discordBytes() ? `Copied. It's ${fmtSize(x.size)}: over ${discordSize()}, ${discordTier()[2]}.` : 'Copied. Paste into Discord with Ctrl+V.', null,
-      x.size > discordBytes() && !target ? { text: 'Make It Fit', run: () => makeDraft(r, dest, discordBytes()), ms: 10000 } : null);
-    return;
-  }
-  // (opened and changed while it was made: then it's still a draft)
-  const now = D.list.find(y => y.id === r.id), what = y => JSON.stringify(y.items.map(i => [i.path, i.edit]));
-  if (now && what(now) === what(r)) { window.qtJoin.doneElsewhere(r.id); saveDraft({ ...now, done: true }); }
-  libToast(`Exported ${x.out.split(/[\\/]/).pop()}.`, null, { text: 'Show in Folder', run: () => T.reveal(x.out) });
-  loadLibrary();
-  renderGrid(false, true);
+  if (x.cancelled) { libToast('Stopped. Nothing was copied.'); return; }
+  libToast(x.size > discordBytes() ? `Copied. It's ${fmtSize(x.size)}: over ${discordSize()}, ${discordTier()[2]}.` : 'Copied. Paste into Discord with Ctrl+V.', null,
+    x.size > discordBytes() && !target ? { text: 'Make It Fit', run: () => makeDraft(r, dest, discordBytes()), ms: 10000 } : null);
 }
 T.onQtProgress(p => { if (D.job) D.job.show(p); });

@@ -107,7 +107,7 @@ async function kept() {
 async function finished() {
   const { app, w, errs, ex } = await launch({ name: 'drafts' + part, library: [LIB] });
   w.setDefaultTimeout(8000);
-  const made = () => fs.readdirSync(ex).filter(f => /\.mp4$/.test(f)), ready = () => w.waitForFunction(() => !D.job, null, { timeout: 40000 });
+  const made = () => fs.readdirSync(ex).filter(f => /\.mp4$/.test(f)), ready = () => w.waitForFunction(() => !D.job && !exportsRunning(), null, { timeout: 40000 });
   await start(w, ['red', 'green', 'gold']); await trim(w, 1, 'i'); await trim(w, 3, 'o');
   // text that runs on over the next clip, and its picture is drawn when the card makes it
   await w.keyboard.press('e'); await w.waitForTimeout(400);
@@ -122,7 +122,7 @@ async function finished() {
   await w.hover('.clip.draft'); await w.click('.clip.draft .hbtn.primary'); await ready(); await w.waitForTimeout(300);
   check(/^Copied/.test(await toast(w)) && (await cards(w)).length === 1, 'Copy from its card, and it is still a draft', await toast(w));
   // exported from the card
-  await w.hover('.clip.draft'); await w.click('.clip.draft .hbtn >> nth=0'); await ready(); await w.waitForTimeout(300);
+  await w.hover('.clip.draft'); await w.click('.clip.draft .hbtn >> nth=0'); await w.waitForFunction(() => exportsRunning() || /^Exported/.test(document.getElementById('libtoast').textContent)); await ready(); await w.waitForTimeout(300);
   const f = made().map(x => path.join(ex, x));
   check(f.length === 1 && path.basename(f[0]) === 'Best of Peak.mp4' && /^Exported Best of Peak/.test(await toast(w)), 'Export from its card makes a file with its name', [made(), await toast(w)]);
   const all = frames(f[0]), at = t => colour(all.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)));

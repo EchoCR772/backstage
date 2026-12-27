@@ -129,6 +129,7 @@ function saveAll() {
 }
 app.on('will-quit', () => {
   quitting = true;
+  dropParts();
   // renames waiting for the editor to let go of a clip, then the saved edits (written a moment later otherwise)
   for (const j of [...pendingNames.values()]) { qtFiles.delete(editKey(j.p)); closeFd(j.p); renamePending(j.p); }
   saveAll();
@@ -1308,6 +1309,7 @@ async function fitClips(list, target) {
 // a job stops: the ready-made trim it waits for and its own ffmpeg
 function stopJob(job) {
   job.cancelled = true;
+  if (job.stop) job.stop(); // (one that waits for its turn)
   if (job.making) { job.making.job.cancelled = true; for (const c of job.making.job.kids) { try { c.kill(); } catch (e) { /* ignore */ } } }
   for (const c of job.kids) { try { c.kill(); } catch (e) { /* ignore */ } }
 }
@@ -1315,6 +1317,58 @@ function stopJob(job) {
 // Discord's soundboard takes an MP3 or Ogg of up to 5.2 seconds and 512 KB (its developer docs, Dec 2026). An MP3
 // comes out up to 0.05 s longer than what goes in; the size is never near the limit (5 s is about 125 KB).
 const SOUNDBOARD = 5.1;
+// ---------- exports in the background ----------
+// An export to a file goes on by itself while other clips are watched and edited, one at a time in the order they were
+// asked for. The page shows them (renderer/exports.js), and they carry on when the page crashes. The clips and sounds they
+// read can't be renamed, replaced or deleted until they're done (`inUse`). Copies and Replace Original aren't here: those
+// are waited for, and use `state`.
+const going = new Map(); // id -> job
+let exportNo = 0, lastInLine = Promise.resolve();
+const inUse = p => { const k = editKey(p); return [...going.values()].some(j => j.uses.has(k)); };
+const inUseUnder = dir => [...going.values()].some(j => [...j.uses.values()].some(p => samePath(p, dir) || inside(dir, p)));
+const STILL_EXPORTING = "It's still being exported. Try again when that's done.";
+const goingList = () => [...going.values()].filter(j => j.name).map(j => ({ id: j.id, name: j.name, path: j.path, draft: j.draft, uses: [...j.uses.values()], clips: j.clips, waiting: j.waiting, p: j.p }));
+const tellGoing = () => { if (pageReady && win && !win.isDestroyed()) win.webContents.send('exports', goingList()); };
+const usesSounds = (job, fx) => { for (const x of (fx && fx.sounds) || []) if (x && typeof x.path === 'string') job.uses.set(editKey(x.path), x.path); };
+async function inBackground(o, paths, make) {
+  let over;
+  const done = new Promise(r => { over = r; }), t0 = Date.now();
+  const job = { id: ++exportNo, child: null, kids: new Set(), making: null, cancelled: false, part: null, low: true, // (low: the editor goes first)
+    background: true, waiting: true, p: 0, name: '', path: paths[0], draft: o.id || null, clips: paths.length, uses: new Map(paths.map(p => [editKey(p), p])) };
+  const stopped = new Promise(r => { job.stop = r; });
+  // its name is known and nothing is left to ask: in line behind the others. False when it was stopped meanwhile
+  job.turn = async name => {
+    job.name = name; tellGoing();
+    const before = lastInLine;
+    lastInLine = before.then(() => done);
+    await Promise.race([before, stopped]);
+    if (job.cancelled) return false;
+    for (const p of paths) if (!fs.existsSync(p)) throw new Error(paths.length > 1 ? `${path.basename(p)} isn't there anymore.` : "That clip isn't there anymore.");
+    job.waiting = false; tellGoing();
+    return true;
+  };
+  job.progress = p => { job.p = p; tellGoing(); };
+  going.set(job.id, job);
+  let r = null;
+  try { return r = await make(job); } finally {
+    going.delete(job.id); over(); tellGoing();
+    for (const p of job.uses.values()) renamePending(p); // (a new name that waited for this)
+    log(`export ${job.id} ${r ? (r.cancelled ? 'stopped' : 'done') : 'failed'} after ${Math.round((Date.now() - t0) / 1000)} s`);
+    if (job.left) { // the page that asked for it is gone: the one there now says how it went
+      const x = { ok: !!r, cancelled: !!(r && r.cancelled), out: r && r.out, name: job.name, background: true };
+      if (pageReady && win && !win.isDestroyed()) win.webContents.send('left-done', x); else leftExports.push(x);
+    }
+  }
+}
+// the app is closing: they stop, and nothing half made stays
+function dropParts() {
+  for (const j of going.values()) stopJob(j);
+  const parts = [state.part, ...[...going.values()].map(j => j.part)].filter(Boolean);
+  going.clear();
+  if (state.part) stopJob(state);
+  // (Windows lets go of a file a moment after ffmpeg is stopped)
+  for (const f of parts) for (let n = 0; n < 10; n++) { try { fs.rmSync(f, { force: true }); break; } catch (e) { pauseFor(100); } }
+}
 async function qtExport(o, job = state) {
   const { path: src, as, dest } = o;
   if (!allowed(src) || !fs.existsSync(src)) throw new Error("That clip isn't there anymore.");
@@ -1330,7 +1384,7 @@ async function qtExport(o, job = state) {
     if (dest === 'clipboard') await copyFileToClipboard(out);
     return { out, size: fs.statSync(out).size, seconds: Math.round((Date.now() - t0) / 100) / 10 };
   }
-  const progress = p => job === state && win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
+  const progress = job.progress || (p => job === state && win && !win.isDestroyed() && win.webContents.send('qt-progress', p));
   // Copy under the Discord limit
   if (!audioOnly && target && (dest === 'clipboard' || dest === 'temp')) {
     const r = await fitFor(src, target, { o, job, progress });
@@ -1346,6 +1400,7 @@ async function qtExport(o, job = state) {
     const map = TimeMap.build((fx && fx.speeds) || [], speed, Math.max(end, info.duration || 0));
     if (map.toOut(end) - map.toOut(start) > SOUNDBOARD + 0.01) throw new Error(`Discord's soundboard takes sounds up to 5.2 seconds. Trim it to ${SOUNDBOARD} or less.`);
   }
+  if (job.uses) usesSounds(job, fx);
   if (audioOnly && !list.length && !(fx && fx.sounds.length)) throw new Error((info.audio || []).length ? 'All the audio is muted, so there is nothing to export.' : 'This clip has no sound.');
   let out;
   if (dest === 'clipboard' || dest === 'temp') out = path.join(tempDir('copy'), outName(src, title) + ext);
@@ -1354,41 +1409,48 @@ async function qtExport(o, job = state) {
     if (!out) return { cancelled: true };
     if (samePath(out, src)) throw new Error('To overwrite the original, use Replace Original in the Export menu.');
     if (usesSound(src, o.fx, out)) throw new Error('That file is a sound used in this clip. Pick another name.');
-  } else out = freeName(exportFolder(src), outName(src, title), ext);
+  }
+  if (job.turn) {
+    const over = out && fs.existsSync(out); // (Export As: Windows asked about replacing that one)
+    if (!await job.turn(out ? path.basename(out) : outName(src, title) + ext)) return { cancelled: true };
+    if (out && !over && fs.existsSync(out)) out = freeName(path.dirname(out), path.basename(out, path.extname(out)), path.extname(out)); // (the one before it made a file with that name)
+  }
+  if (!out) out = freeName(exportFolder(src), outName(src, title), ext);
 
-  const r = await intoPlace(out, async making => makeFile({ src, info, start, length, audioOnly, list, out: making, progress, job, fx, speed, target, mark: await markFor(src, 'export') }));
+  const r = await intoPlace(out, job, async making => makeFile({ src, info, start, length, audioOnly, list, out: making, progress, job, fx, speed, target, mark: await markFor(src, 'export') }));
   if (r.cancelled) return { cancelled: true };
   return await exported({ out: r.out, dest, t0, smart: !!r.smart });
 }
 // make(file) makes a video or sound at `out`; resolves to { cancelled } or { out, ...what make gave }.
 // Over a file that's already there: made beside it and swapped in once it's done, so a cancelled or failed
-// export leaves the old file as it was
-async function intoPlace(out, make) {
-  const making = fs.existsSync(out) ? partFile(out, 'exporting', path.extname(out)) : out;
-  if (making !== out) state.part = making;
+// export leaves the old file as it was. In the background always, so the library doesn't show half a clip meanwhile
+async function intoPlace(out, job, make) {
+  const over = fs.existsSync(out), making = over || job.background ? partFile(out, 'exporting', path.extname(out)) : out;
+  if (making !== out) job.part = making;
   try {
     const r = await make(making);
     if (r.cancelled) { fs.rmSync(making, { force: true }); return { cancelled: true }; }
     if (!r.ok) { fs.rmSync(making, { force: true }); throw new Error('Export failed: ' + r.err.join(' | ')); }
     if (making !== out) {
+      if (!over && fs.existsSync(out)) out = freeName(path.dirname(out), path.basename(out, path.extname(out)), path.extname(out)); // (put there meanwhile)
       try { await swapIn(making, out); } catch (e) { // the old file is in use: the export goes next to it, as "name (2)"
         log("couldn't replace the old export:", e.message);
         out = freeName(path.dirname(out), path.basename(out, path.extname(out)), path.extname(out));
         fs.renameSync(making, out);
       }
-      state.part = null;
+      job.part = null;
     }
     if (editFor(out)) setEdit(out, null); // a trim saved for an earlier file with this name isn't this one's
     return { ...r, out };
-  } finally { state.part = null; }
+  } finally { job.part = null; }
 }
 // Several clips as one video, one after another as they're saved (trims, sound, effects, speed). o = { paths, edits, as, dest, target, id, name }
-async function qtJoin(o) {
+async function qtJoin(o, job = state) {
   const { as, dest } = o, audioOnly = as === 'audio', t0 = Date.now(), ext = audioOnly ? '.mp3' : '.mp4';
   const paths = (Array.isArray(o.paths) ? o.paths : []).filter(p => typeof p === 'string');
   if (paths.length < 2) throw new Error('Combining takes at least two clips.');
   const target = Number(o.target) > 0 && !audioOnly ? Math.min(4e9, Number(o.target)) : 0;
-  state.cancelled = false;
+  job.cancelled = false;
   const edits = Array.isArray(o.edits) && o.edits.length === paths.length ? o.edits : []; // a clip's edit in the join; undefined: its saved one
   const jobs = [];
   for (const [i, p] of paths.entries()) {
@@ -1396,6 +1458,7 @@ async function qtJoin(o) {
     let j;
     try { j = await savedJob(p, { edit: edits[i] }); } catch (e) { throw new Error(`${path.basename(p)} can't be read: ${e.message}`); }
     if (!(j.end > j.start)) throw new Error(`${path.basename(p)} can't be read.`);
+    if (job.uses) usesSounds(job, j.fx);
     jobs.push({ src: p, ...j, used: edits[i] === undefined ? undefined : (edits[i] || {}).fx || null });
   }
   if (audioOnly && jobs.every(j => !j.sources.length && !(j.fx && j.fx.sounds.length))) throw new Error('These clips have no sound, or all of it is muted.');
@@ -1409,7 +1472,12 @@ async function qtJoin(o) {
     if (paths.some(p => samePath(p, out))) throw new Error('That file is one of the clips being combined. Pick another name.');
     if (jobs.some(j => usesSound(j.src, j.used, out))) throw new Error('That file is a sound used in one of these clips. Pick another name.');
   }
-  const progress = p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p);
+  if (job.turn) {
+    const over = dest === 'saveas' && fs.existsSync(out);
+    if (!await job.turn(path.basename(out))) return { cancelled: true };
+    if (!over && fs.existsSync(out)) out = freeName(path.dirname(out), path.basename(out, ext), ext);
+  }
+  const progress = job.progress || (p => win && !win.isDestroyed() && win.webContents.send('qt-progress', p));
   const work = tempDir('join');
   const parts = jobs.map(j => {
     const { info, start, end, sources, fx, speed } = j, W = info.width || 1920, H = info.height || 1080, crop = (fx && fx.crop) || { w: 1, h: 1 };
@@ -1417,16 +1485,16 @@ async function qtJoin(o) {
     return {
       name: j.title || path.basename(j.src), len: map.toOut(end) - map.toOut(start),
       w: even(crop.w * W), h: even(crop.h * H), fps: info.topFps || info.fps || 30, codec: info.codec, kbps: sourceKbps(info) * crop.w * crop.h,
-      make: (piece, file, tell) => fxMake({ src: j.src, info, start, length: end - start, list: sources, fx, speed, out: file, progress: tell, job: state, audioOnly, piece: piece || {} }),
+      make: (piece, file, tell) => fxMake({ src: j.src, info, start, length: end - start, list: sources, fx, speed, out: file, progress: tell, job, audioOnly, piece: piece || {} }),
     };
   });
   try {
     const mark = await markJoined(paths, o.id), enc = audioOnly ? null : await pickEncoder();
-    const r = await intoPlace(out, async making => {
-      const x = await joinclips.join({ parts, work, out: making, target, mark, audioOnly, progress, job: state,
+    const r = await intoPlace(out, job, async making => {
+      const x = await joinclips.join({ parts, work, out: making, target, mark, audioOnly, progress, job,
         atOnce: enc && enc.name === 'libx264' ? 2 : 3, // (a graphics card has room for more than the processor does)
-        run: (args, length, tell) => runFfmpeg(args, length, tell, state),
-        stopAll: () => { for (const c of state.kids) { try { c.kill(); } catch (e) { /* already gone */ } } } });
+        run: (args, length, tell) => runFfmpeg(args, length, tell, job),
+        stopAll: () => { for (const c of job.kids) { try { c.kill(); } catch (e) { /* already gone */ } } } });
       if (x.tooLong) throw new Error(`Together they're too long to fit in ${sizeName(target)}. Trim them shorter or take one out.`);
       if (x.over) throw new Error(`It came out over ${sizeName(target)}. Trim the clips shorter or take one out.`);
       if (!x.ok && !x.cancelled && x.name) throw new Error(`"${x.name}" couldn't be combined: ${(x.err || []).join(' | ')}`);
@@ -1461,21 +1529,14 @@ async function exported({ out, dest, t0, smart }) {
 }
 // Files that take another file's place are written beside it as ".<name>.replacing.mp4" (or .exporting), which the
 // library doesn't list (a clip whose own name starts with a dot it does). One left behind (the app or the PC went off halfway) is removed later, as long as the file it was
-// made for is there.
+// made for is there. (An unfinished export is never the only copy of anything, so those go anyway.)
 const partFile = (f, what, ext) => path.join(path.dirname(f), '.' + path.basename(f, path.extname(f)) + `.${what}${ext}`);
 const PART = /^\.(.+)\.(replacing|exporting)\.\w+$/i;
 function dropLeftover(dir, name, names) {
   const m = PART.exec(name), f = path.join(dir, name);
-  if (!m || f === state.part || !names.some(n => !PART.test(n) && path.basename(n, path.extname(n)) === m[1])) return;
+  if (!m || f === state.part || [...going.values()].some(j => j.part === f) || m[2].toLowerCase() === 'replacing' && !names.some(n => !PART.test(n) && path.basename(n, path.extname(n)) === m[1])) return;
   try { if (Date.now() - fs.statSync(f).mtimeMs > 3600 * 1000) fs.rmSync(f); } catch (e) { /* another time */ }
 }
-app.on('will-quit', () => {
-  if (!state.part) return;
-  state.cancelled = true;
-  for (const c of state.kids) { try { c.kill(); } catch (e) { /* ignore */ } }
-  // (Windows lets go of the file a moment after ffmpeg is stopped)
-  for (let n = 0; n < 10; n++) { try { fs.rmSync(state.part, { force: true }); return; } catch (e) { pauseFor(100); } }
-});
 
 // ---------- replace the original with the trimmed clip ----------
 // Only the length changes: every audio track, Discord's clip info (game, people) and the dates stay,
@@ -1515,6 +1576,7 @@ async function qtReplace(o) {
   const src = o.path;
   state.cancelled = false; // (first, so a Cancel from here on counts)
   if (!allowed(src) || !fs.existsSync(src)) throw new Error("That clip isn't there anymore.");
+  if (inUse(src)) throw new Error(STILL_EXPORTING);
   const info = await probeVideo(src);
   const start = Math.max(0, Number(o.start)), end = Math.min(Number(o.end), info.duration);
   if (!(end > start)) throw new Error('Invalid start/end.');
@@ -1721,7 +1783,7 @@ async function renameFile(p, title) {
 // (Windows refuses while anything still reads the file, like an ffmpeg that was just stopped: tried again for a while)
 function renamePending(p, n = 0) {
   const k = editKey(p), j = pendingNames.get(k);
-  if (!j || qtFiles.has(k)) return;
+  if (!j || qtFiles.has(k) || inUse(p)) return;
   pendingNames.delete(k);
   try {
     const to = targetName(j.p, j.title);
@@ -1837,6 +1899,7 @@ async function renameToNames(froms) {
     try {
       if (!fs.existsSync(x.from)) { no("it isn't there any more"); continue; }
       if (qtFiles.has(editKey(x.from))) { no("it's open in the editor"); continue; }
+      if (inUse(x.from)) { no("it's still being exported"); continue; }
       if (!(await letGo(x.from))) { no("it's open in another program"); continue; }
       // what its old name told Backstage is saved first
       await keepFacts(x.from);
@@ -1880,6 +1943,7 @@ async function renameBack() {
       if (Math.round(fs.statSync(e.to).mtimeMs) !== e.mtime) { no('it changed since'); continue; }
       if (fs.existsSync(e.from) && !samePath(e.from, e.to)) { no('another file has its old name now'); continue; }
       if (qtFiles.has(editKey(e.to))) { no("it's open in the editor"); continue; }
+      if (inUse(e.to)) { no("it's still being exported"); continue; }
       if (!(await letGo(e.to))) { no("it's open in another program"); continue; }
       logRename({ id: e.id, state: 'undo' });
       try { await moveFile(e.to, e.from); } catch (err) {
@@ -3092,12 +3156,17 @@ const whileBusy = async fn => {
     }
   }
 };
-ipcMain.handle('qt-export', wrap((_e, o) => whileBusy(() => qtExport(o || {}))));
+const toFile = o => o.dest === 'save' || o.dest === 'saveas';
+const strings = list => (Array.isArray(list) ? list : []).filter(p => typeof p === 'string');
+ipcMain.handle('qt-export', wrap((_e, o = {}) => (toFile(o) ? inBackground(o, strings([o.path]), job => qtExport(o, job)) : whileBusy(() => qtExport(o)))));
+ipcMain.handle('exports', () => goingList());
+// ids: which ones, or all of them
+ipcMain.handle('exports-stop', wrap(async (_e, ids) => { for (const j of [...going.values()]) if (!ids || ids.includes(j.id)) stopJob(j); return {}; }));
 // Copy Audio on a card. It's its own job: an export in the editor can be running, and neither may stop the other
 let audioJob = null;
 ipcMain.handle('copy-audio', wrap((_e, p) => whileBusy(() => qtExport({ path: p, as: 'audio', dest: 'clipboard' }, audioJob = { child: null, kids: new Set(), cancelled: false }))));
 ipcMain.handle('audio-cancel', wrap(async () => { if (audioJob) stopJob(audioJob); return {}; }));
-ipcMain.handle('qt-join', wrap((_e, o) => whileBusy(() => qtJoin(o || {}))));
+ipcMain.handle('qt-join', wrap((_e, o = {}) => (toFile(o) ? inBackground(o, strings(o.paths), job => qtJoin(o, job)) : whileBusy(() => qtJoin(o)))));
 ipcMain.handle('qt-replace', wrap((_e, o) => whileBusy(() => qtReplace(o || {}))));
 // ---------- Free Up Space (see setAside) ----------
 ipcMain.handle('space-originals', wrap(async () => {
@@ -3109,6 +3178,7 @@ ipcMain.handle('space-putback', wrap(async (_e, id) => {
   const r = asides.get(id);
   if (!r || !fs.existsSync(heldFile(r))) throw new Error("That original isn't there anymore.");
   if (qtFiles.has(editKey(r.now))) throw new Error('That clip is open. Close it first.');
+  if (inUse(r.now)) throw new Error(STILL_EXPORTING);
   if (sizeAt(r.now) === r.newSize && inDraft(r.now)) throw new Error('A draft uses the shorter clip. Export or delete that draft first.'); // (its trims are about the short one)
   const all = names.all(), fa = favs.all(), pa = picked.all(), nk = r.newKey;
   // the shorter clip as it was made (not one that was cut again since: that stays beside it)
@@ -3166,6 +3236,7 @@ ipcMain.handle('space-keep', wrap((_e, paths) => whileBusy(async () => {
     if (win && !win.isDestroyed()) win.webContents.send('space-progress', { at: i + 1, of: list.length });
     try {
       if (qtFiles.has(editKey(p))) throw new Error('it is open');
+      if (inUse(p)) throw new Error('it is still being exported');
       const why = await notShortened(p), e = editFor(p), size = sizeAt(p);
       if (why) throw new Error(why);
       if (state.cancelled) break; // (qtReplace starts by clearing it)
@@ -3324,10 +3395,10 @@ ipcMain.handle('clip-rename', wrap(async (_e, p, title) => {
   names.save();
   dropPrepared(p); // ready-made copies carry the old name
   pendingNames.delete(editKey(p));
-  // Settings > File names: the file is renamed too (an open clip once the editor lets go of it)
+  // Settings > File names: the file is renamed too (an open clip once the editor lets go of it, one being exported after that)
   if (t && renameFiles() && targetName(p, t)) {
     await keepFacts(p);
-    if (qtFiles.has(editKey(p))) { pendingNames.set(editKey(p), { p, title: t }); return { title: t, pending: true }; }
+    if (qtFiles.has(editKey(p)) || inUse(p)) { pendingNames.set(editKey(p), { p, title: t }); return { title: t, pending: true }; }
     closeFd(p);
     for (let n = 0; ; n++) {
       const to = targetName(p, t);
@@ -3585,12 +3656,13 @@ async function deleteAll(list, how) {
 ipcMain.handle('lib-trash', wrap(async (_e, paths, confirmed, how) => {
   const list = (Array.isArray(paths) ? paths : [paths]).filter(p => inLibrary(p) && fs.existsSync(p) && fs.statSync(p).isFile());
   if (!list.length) throw new Error("Those clips aren't there anymore.");
-  const open = list.filter(p => qtFiles.has(editKey(p)));
+  const open = list.filter(p => qtFiles.has(editKey(p))), busy = list.filter(p => !open.includes(p) && inUse(p));
   if (open.length && how !== 'recycle') throw new Error('One of them is open. Close it first.');
+  if (busy.length && how !== 'recycle') throw new Error(list.length > 1 ? "One of them is still being exported. Try again when that's done." : STILL_EXPORTING);
   if (!confirmed) return { cancelled: true };
-  // (deleted a moment ago, and one was opened again since, through a draft: only that one stays)
-  const r = await deleteAll(list.filter(p => !open.includes(p)), how);
-  r.failed.push(...open.map(p => path.basename(p) + ': it is open'));
+  // (deleted a moment ago, and one was opened or exported again since, through a draft: only that one stays)
+  const r = await deleteAll(list.filter(p => !open.includes(p) && !busy.includes(p)), how);
+  r.failed.push(...open.map(p => path.basename(p) + ': it is open'), ...busy.map(p => path.basename(p) + ': it is still being exported'));
   return r;
 }));
 // a game's folder(s), e.g. "Peak" and "peak.exe" - only folders inside a clips folder, never
@@ -3606,6 +3678,7 @@ ipcMain.handle('lib-trash-folders', wrap(async (_e, dirs, label, confirmed) => {
   const list = (Array.isArray(dirs) ? dirs : []).filter(gameDir);
   if (!list.length) throw new Error("That folder isn't there anymore.");
   if (list.some(openIn)) throw new Error('A clip from that folder is open. Close it first.');
+  if (list.some(inUseUnder)) throw new Error("A clip from that folder is still being exported. Try again when that's done.");
   if (!confirmed) return { cancelled: true };
   return deleteAll(list);
 }));
@@ -3849,7 +3922,7 @@ ipcMain.handle('update-later', () => {
   setUpd({ later: true });
 });
 ipcMain.handle('update-install', () => {
-  if (state.busy) return { busy: true }; // the installer closes the app a second later, done or not
+  if (state.busy || going.size) return { busy: true }; // the installer closes the app a second later, done or not
   if (updater && upd.state === 'ready') setImmediate(() => updater.quitAndInstall(true, true));
   return {};
 });
@@ -4152,6 +4225,7 @@ function createWindow() {
 // once. If that doesn't last, starting it over and over wouldn't help, so then it asks.
 const CRASH_AGAIN = 10 * 60 * 1000;
 let crashedAt = 0, restarted = false;
+const leftExports = []; // exports that finished while there was no page to say so
 let left = false, leftDone = null; // an export the page before was waiting for still runs; how it went, until a page is there to say it
 function pageCrashed() {
   if (quitting || !win || win.isDestroyed()) return;
@@ -4159,6 +4233,7 @@ function pageCrashed() {
   // what only that page could have closed or copied
   qtFiles.clear(); closeUnusedFds();
   if (fitJob) stopJob(fitJob);
+  for (const j of going.values()) j.left = true;
   if (state.busy) left = true; else renamesLeft();
   const again = Date.now() - crashedAt < CRASH_AGAIN;
   crashedAt = Date.now();
@@ -4172,7 +4247,7 @@ function pageCrashed() {
 }
 const renamesLeft = () => { for (const j of [...pendingNames.values()]) renamePending(j.p); };
 // asked by the page once it has started: was that after a crash, and is an export from before still running?
-ipcMain.handle('restarted', () => { const r = { restarted, busy: left, done: leftDone }; restarted = false; leftDone = null; return r; });
+ipcMain.handle('restarted', () => { const r = { restarted, busy: left, done: leftDone, going: going.size, exports: leftExports.splice(0) }; restarted = false; leftDone = null; return r; });
 const TITLE_H = 40;
 let pendingOpen = null, pageReady = false;
 async function openInWindow(f) {

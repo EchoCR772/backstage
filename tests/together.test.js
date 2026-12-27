@@ -1,4 +1,4 @@
-// Joined clips, an export running, the clip keys and deleting with Undo, all at once. On a library made in tests/out.
+// Joined clips, a copy being made or an export running, the clip keys and deleting with Undo, all at once. On a library made in tests/out.
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -26,24 +26,24 @@ const { launch, checker, OUT, FF } = require('./helpers');
   const join = ds => w.evaluate(ds => window.startJoin(ds.map(d => L.data.clips.find(c => c.name.includes(`10.${d} - `)))), ds);
   const box = () => w.evaluate(() => { const m = document.querySelector('.modal-ov.on .modal'); return m ? [m.querySelector('h2').textContent, ...[...m.querySelectorAll('.mbtn')].map(b => b.textContent)].join('|') : null; });
   const busy = () => w.$eval('#qt', e => e.classList.contains('busy'));
-  const start = async () => { await w.click('.qt-speed .chip:has-text("0.25")'); await wait(250); await w.click('#qtsave'); await w.waitForSelector('.qt-working .btn', { timeout: 5000 }); await wait(300); };
+  const start = async (what = '#qtcopy') => { await w.click('.qt-speed .chip:has-text("0.25")'); await wait(250); await w.click(what); await w.waitForSelector('.qt-working .btn', { timeout: 5000 }); await wait(300); };
   const files = () => fs.readdirSync(ex).filter(f => /\.mp4$/i.test(f));
   const say = () => w.$eval('#undotoast', e => (e.classList.contains('show') ? e.textContent : ''));
   const menuDelete = async d => { await w.click(`#qtcliplist .clip:has-text("10.${d} - ")`, { button: 'right' }); await wait(200); await w.click('#ctxmenu >> text=Delete'); await wait(800); };
   const press = async (...keys) => { for (const k of keys) await w.keyboard.press(k); };
   try {
-    // ---- an export running: up, down and Del ask as leaving does ----
+    // ---- a copy being made: up, down and Del ask as leaving does ----
     await w.evaluate(() => openQuickTrim(L.list[0])); await ready(20); await start();
     await press('ArrowDown', 'ArrowDown'); await wait(900);
-    check(await box() === 'Stop the export?|Keep Exporting|Stop and Leave' && await w.$$eval('.modal-ov.on', e => e.length) === 1, 'the down key asks about the export, once', await box());
+    check(await box() === 'Stop copying?|Keep Copying|Stop and Leave' && await w.$$eval('.modal-ov.on', e => e.length) === 1, 'the down key asks about the copy, once', await box());
     await press('Escape'); await wait(300);
-    check(await busy() && await at() === 20 && !(await box()), 'Keep Exporting stays on the clip');
+    check(await busy() && await at() === 20 && !(await box()), 'Keep Copying stays on the clip');
     await press('Delete'); await wait(800);
-    check(await box() === 'Stop the export?|Keep Exporting|Stop and Delete', 'so does Del', await box());
+    check(await box() === 'Stop copying?|Keep Copying|Stop and Delete', 'so does Del', await box());
     await press('Escape'); await wait(300);
     check(await busy() && await at() === 20 && (await list()).startsWith('20,') && !(await say()), 'nothing is deleted then', [await list(), await say()]);
     await press('3', 'i', 'e', 'Space'); await wait(300);
-    check(await busy() && await w.evaluate(() => window.qtApi.t() < 1) && !(await w.evaluate(() => document.body.classList.contains('editlevel'))), 'the other keys wait for the export');
+    check(await busy() && await w.evaluate(() => window.qtApi.t() < 1) && !(await w.evaluate(() => document.body.classList.contains('editlevel'))), 'the other keys wait for the copy');
     await menuDelete(17);
     check(!(await box()) && await busy() && /^Deleted/.test(await say()) && !(await list()).includes('17'), 'another clip can be deleted meanwhile', [await box(), await list()]);
     await w.click('#undotoast .toastbtn'); await wait(300);
@@ -70,15 +70,15 @@ const { launch, checker, OUT, FF } = require('./helpers');
     check(/replace original/i.test(alone) && !/Replace/.test(joined) && /export as\.\.\./i.test(joined) && /export audio as\.\.\./i.test(joined), 'Replace Original only shows for a clip that is not joined', joined);
 
     // ---- a joined video being made ----
-    await join([20, 19, 16]); await ready(20); await start();
-    await press('ArrowDown'); await wait(800);
-    check(await box() === 'Stop the export?|Keep Exporting|Stop and Leave', 'leaving a join that is being made asks too', await box());
-    await press('Escape'); await wait(300);
+    await join([20, 19, 16]); await ready(20); await start('#qtsave');
+    await press('ArrowDown'); await ready(19); await wait(300);
+    check(!(await box()) && /Combining 3 clips/.test(await w.$eval('#qtstatus', e => e.innerText)), 'the next clip opens while they are being combined, and it still shows', [await box(), await w.$eval('#qtstatus', e => e.innerText)]);
+    await press('ArrowUp'); await ready(20);
     await menuDelete(19);
     check(await box() === 'Stop the export?|Keep Exporting|Stop and Delete', 'and so does deleting one of its clips', await box());
     await press('Escape'); await wait(300);
-    check(await busy() && await strip() === '20,19,16' && fs.existsSync(day(19)), 'it goes on with all of them', await strip());
-    await menuDelete(19); await w.click('.mbtn.danger'); await w.waitForFunction(() => !document.getElementById('qt').classList.contains('busy'), null, { timeout: 9000 }); await wait(500);
+    check(await w.evaluate(() => X.list.length) === 1 && await strip() === '20,19,16' && fs.existsSync(day(19)), 'it goes on with all of them', await strip());
+    await menuDelete(19); await w.click('.mbtn.danger'); await w.waitForFunction(() => !exportsRunning(), null, { timeout: 9000 }); await wait(500);
     check(await strip() === '20,16' && !(await list()).includes('19') && !files().length, 'Stop and Delete ends it, and the clip is gone from both', [await strip(), await list(), files()]);
     await w.click('#undotoast .toastbtn'); await wait(400);
     check(await strip() === '20,19,16' && fs.existsSync(day(19)), 'Undo here too', await strip());

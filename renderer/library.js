@@ -1930,7 +1930,7 @@ $('selclear').onclick = clearSel;
 // What the cards started and closing the app would stop: a copy being made, clips being made to fit, an export from
 // before a crash. Asked about like an export in the editor (mayStop in quicktrim.mjs).
 let copying = 0;
-const making = () => (window.exportLeft ? 'export' : fitting || copying || copyingAudio || D.job ? 'copy' : null);
+const making = () => (window.exportLeft || exportsRunning() ? 'export' : fitting || copying || copyingAudio || D.job ? 'copy' : null);
 let askingMaking = false; // one question at a time (the window's X pressed twice)
 async function mayStopMaking() {
   for (const t = Date.now(); making() && Date.now() - t < 400;) await new Promise(r => setTimeout(r, 30)); // (a quick one gets a moment to finish)
@@ -1938,16 +1938,19 @@ async function mayStopMaking() {
   if (!what) return true;
   if (askingMaking) return false;
   askingMaking = true;
+  const n = exportsRunning(), one = X.list[0];
   const v = await choiceBox({
-    title: what === 'export' ? 'Stop the export?' : 'Stop copying?', focus: 0,
-    body: what === 'export' ? 'The export from before the restart is still running. Closing now stops it.' : "What you're copying isn't ready yet. Closing now stops it.",
+    title: what === 'export' ? (n > 1 ? 'Stop the exports?' : 'Stop the export?') : 'Stop copying?', focus: 0,
+    body: n > 1 ? `${n} exports aren't done yet. Closing now stops them.` : n ? `${one ? baseName(one.name) : 'A clip'} is still being exported. Closing now stops it.`
+      : what === 'export' ? 'The export from before the restart is still running. Closing now stops it.' : "What you're copying isn't ready yet. Closing now stops it.",
     buttons: [{ text: what === 'export' ? 'Keep Exporting' : 'Keep Copying', value: null }, { text: 'Stop and Close', value: 'stop', cls: 'danger' }],
   });
   askingMaking = false;
   if (!v) return false;
+  if (n) T.exportsStop();
   if (fitting) T.fitCancel();
   if (window.exportLeft || copyingAudio || D.job) { T.audioCancel(); T.cancel(); }
-  for (const t = Date.now(); (fitting || window.exportLeft || copyingAudio || D.job) && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
+  for (const t = Date.now(); (exportsRunning() || fitting || window.exportLeft || copyingAudio || D.job) && Date.now() - t < 5000;) await new Promise(r => setTimeout(r, 30));
   return true; // (Copy Video's ffmpeg stops with the app)
 }
 
@@ -2677,8 +2680,8 @@ function choiceBox({ title, body, buttons, extra, focus = buttons.length - 1 }) 
   });
 }
 
-// false when the editor is still exporting one of them, and it should go on
-const mayDelete = async list => !window.qtMayDelete || window.qtMayDelete(list.map(c => c.path));
+// false when one of them is still being exported or copied, and that should go on
+const mayDelete = async list => await mayStopExports(list.map(c => c.path)) && (!window.qtMayDelete || window.qtMayDelete(list.map(c => c.path)));
 // Clips for the Recycle Bin go from the library at once and the message offers Undo. The files themselves aren't
 // touched until the message is gone, or Backstage closes.
 const goingAway = new Set();
@@ -2780,7 +2783,7 @@ function gameMenu(e, g) {
         body: L.deleteMode === 'delete'
           ? `Everything in it will be permanently deleted: ${what.join(' and ')}, ${fmtSize(st.bytes)}.`
           : `Everything in it goes to the Recycle Bin: ${what.join(' and ')}, ${fmtSize(st.bytes)}. You can still get it back from there.`,
-      }))) return;
+      })) || !(await mayDelete(every))) return;
       if (window.qtCloseTabsFor) await window.qtCloseTabsFor([], [...dirs]);
       if (afterTrash(await T.libTrashFolders([...dirs], g.name, true), `the ${g.name} folder${dirs.size > 1 ? 's' : ''}`) && L.game === g.key) {
         L.game = 'all'; saveLibPrefs(); renderSide(); renderGrid(true);
@@ -3322,15 +3325,17 @@ async function renderSettings() {
 }
 
 // ---------- start ----------
-// After a crash the app starts this page again. An export the old page had started goes on; until it's done no other
-// one can start (window.exportLeft), and then this page says how it went.
+// After a crash the app starts this page again. What the old page had started goes on, and this page says how it went.
+// Until a copy or Replace Original from before is done, no other one can start (window.exportLeft).
 window.exportLeft = false;
 T.restarted().then(r => {
   if (!r.restarted) return;
   window.exportLeft = r.busy;
-  libToast(`${T.appName} ran into a problem and started again. Your saved edits are safe.${r.busy ? ' Your export goes on.' : ''}`, null, { text: 'Report', run: problemBox, ms: 15000, gone: () => { if (r.done) sayLeft(r.done); } });
+  libToast(`${T.appName} ran into a problem and started again. Your saved edits are safe.${r.busy || r.going ? ' Your export goes on.' : ''}`, null, { text: 'Report', run: problemBox, ms: 15000, gone: () => { if (r.done) sayLeft(r.done); } });
+  for (const x of r.exports) sayLeft(x);
 });
 function sayLeft(r) {
+  if (r.background) { exportEnded(r, r.name); if (r.out) loadLibrary(); return; }
   window.exportLeft = false;
   if (r.cancelled) return;
   if (r.shortened !== undefined) libToast(`Free Up Space went on after the restart: ${plural(r.shortened, '1 clip', '# clips')} shortened.`);
